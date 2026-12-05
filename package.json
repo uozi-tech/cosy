@@ -3,10 +3,10 @@
   "packageManager": "bun@1.4.5",
   "devDependencies": {
     "esbuild": "^0.28.2",
-    "vite": "^8.3.8",
+    "vite": "^8.4.1",
     "vitepress": "^1.6.4",
     "vitepress-plugin-legend": "^2.0.0",
-    "vue": "^3.5.46"
+    "vue": "^3.5.47"
   },
   "scripts": {
     "docs:sync": "mkdir -p docs/public/debug-app && cp -r debug/app/css debug/app/js debug/app/fonts debug/app/assets docs/public/debug-app/",
@@ -18,14 +18,14 @@
     "esbuild"
   ],
   "overrides": {
-    "axios": "^1.21.1",
-    "dompurify": "^3.5.0",
+    "axios": "^1.22.0",
+    "dompurify": "^3.5.1",
     "esbuild": "^0.28.2",
     "js-yaml": "5.5.0",
     "linkify-it": "^6.1.0",
     "markdown-it": "^15.0.3",
-    "mermaid": "^12.3.0",
-    "undici": "^8.13.1",
-    "vite": "^8.3.8"
+    "mermaid": "^12.4.1",
+    "undici": "^8.14.1",
+    "vite": "^8.4.1"
   }
 }
