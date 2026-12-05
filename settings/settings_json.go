@@ -28,6 +28,7 @@ func init() {
 	sections.Set("sonyflake", SonyflakeSettings)
 	sections.Set("log", LogSettings)
 	sections.Set("sls", SLSSettings)
+	sections.Set("log_intake", LogIntakeSettings)
 }
 
 // Register the setting, this should be called before Init

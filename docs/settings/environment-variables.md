@@ -79,6 +79,24 @@ func main() {
 | DB | `REDIS_DB` | `COSY_REDIS_DB` | int | Redis 数据库编号 |
 | Prefix | `REDIS_PREFIX` | `COSY_REDIS_PREFIX` | string | Redis 键前缀 |
 
+### LogIntake 配置段
+
+配置段名是 `log_intake`，所以前缀是 `LOG_INTAKE_`。各项含义见 [日志直写配置](./log-intake)。
+
+| 配置项 | 环境变量 (无前缀) | 环境变量 (前缀: COSY_) | 类型 | 默认值 |
+|--------|------------------|----------------------|------|------|
+| URL | `LOG_INTAKE_URL` | `COSY_LOG_INTAKE_URL` | string | 空 |
+| Token | `LOG_INTAKE_TOKEN` | `COSY_LOG_INTAKE_TOKEN` | string | 空 |
+| APILogStoreID | `LOG_INTAKE_API_LOG_STORE_ID` | `COSY_LOG_INTAKE_API_LOG_STORE_ID` | string | 空 |
+| DefaultLogStoreID | `LOG_INTAKE_DEFAULT_LOG_STORE_ID` | `COSY_LOG_INTAKE_DEFAULT_LOG_STORE_ID` | string | 空 |
+| Service | `LOG_INTAKE_SERVICE` | `COSY_LOG_INTAKE_SERVICE` | string | 空 |
+| Version | `LOG_INTAKE_VERSION` | `COSY_LOG_INTAKE_VERSION` | string | 空 |
+| Source | `LOG_INTAKE_SOURCE` | `COSY_LOG_INTAKE_SOURCE` | string | 主机名 |
+| SpoolDir | `LOG_INTAKE_SPOOL_DIR` | `COSY_LOG_INTAKE_SPOOL_DIR` | string | 空（不落盘） |
+| MaxQueueBytes | `LOG_INTAKE_MAX_QUEUE_BYTES` | `COSY_LOG_INTAKE_MAX_QUEUE_BYTES` | int64 | 0（32 MiB） |
+| MaxSpoolBytes | `LOG_INTAKE_MAX_SPOOL_BYTES` | `COSY_LOG_INTAKE_MAX_SPOOL_BYTES` | int64 | 0（512 MiB） |
+| FlushTimeoutSeconds | `LOG_INTAKE_FLUSH_TIMEOUT_SECONDS` | `COSY_LOG_INTAKE_FLUSH_TIMEOUT_SECONDS` | int | 0（5 秒） |
+
 ## 使用示例
 
 ### 开发环境

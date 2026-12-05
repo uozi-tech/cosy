@@ -206,6 +206,7 @@ export default defineConfig({
           { text: '热更新', link: '/settings/update' },
           { text: '保护性填充', link: '/settings/protected-fill' },
           { text: 'SLS 配置', link: '/settings/sls' },
+          { text: '日志直写配置', link: '/settings/log-intake' },
         ]
       }
     ],
