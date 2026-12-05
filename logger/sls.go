@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"sort"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -52,8 +53,8 @@ func (w *SLSWriter) Write(p []byte) (n int, err error) {
 		return len(p), fmt.Errorf("SLS producer not initialized")
 	}
 
-	var logEntry map[string]any
-	if err := json.Unmarshal(p, &logEntry); err != nil {
+	fields, err := jsonLineFields(p)
+	if err != nil {
 		return len(p), err
 	}
 
@@ -62,14 +63,14 @@ func (w *SLSWriter) Write(p []byte) (n int, err error) {
 		Time:   uint32(now.Unix()),
 		TimeNs: uint32(now.Nanosecond()),
 	}
-	for key, value := range logEntry {
+	for _, f := range fields {
 		l.Contents = append(l.Contents, &sls.LogContent{
-			Key:   key,
-			Value: fmt.Sprintf("%v", value),
+			Key:   f[0],
+			Value: f[1],
 		})
 	}
 
-	err = w.producer.SendLog(
+	err = slsSendLog(w.producer,
 		settings.SLSSettings.ProjectName,
 		w.logStore,
 		"",
@@ -79,6 +80,33 @@ func (w *SLSWriter) Write(p []byte) (n int, err error) {
 
 	return len(p), err
 }
+
+// jsonLineFields splits one JSON log line into key/value strings sorted by
+// key, each value formatted with %v. The SLS writer and the runtime
+// destinations both use it so one entry reads the same in either store,
+// numbers in %v's float formatting included.
+func jsonLineFields(p []byte) ([][2]string, error) {
+	var entry map[string]any
+	if err := json.Unmarshal(p, &entry); err != nil {
+		return nil, err
+	}
+	fields := make([][2]string, 0, len(entry))
+	for key, value := range entry {
+		fields = append(fields, [2]string{key, fmt.Sprintf("%v", value)})
+	}
+	sort.Slice(fields, func(i, j int) bool { return fields[i][0] < fields[j][0] })
+	return fields, nil
+}
+
+// slsSendLog is where every SLS record leaves the logger; tests replace it
+// to see what SLS would have received.
+var slsSendLog = func(p *sls.Producer, project, logstore, topic, source string, l *sls.Log) error {
+	return p.SendLog(project, logstore, topic, source, l)
+}
+
+// newSLSProducerFunc builds the SLS producers; tests replace it to avoid
+// the SLS network calls made while initializing.
+var newSLSProducerFunc = newSLSProducer
 
 // GetSLSEncoder returns a JSON encoder for SLS
 func GetSLSEncoder(mode string) zapcore.Encoder {
@@ -128,7 +156,7 @@ func newSLSProducer(tagValue string) (*sls.Producer, error) {
 
 // InitProducer initializes the SLS producer for this SLSWriter instance
 func (w *SLSWriter) InitProducer() error {
-	p, err := newSLSProducer("System")
+	p, err := newSLSProducerFunc("System")
 	if err != nil {
 		return err
 	}
@@ -153,7 +181,7 @@ func closeDefaultSLSWriter() {
 
 // InitAuditSLSProducer initializes the audit SLS producer for API audit logging
 func InitAuditSLSProducer(ctx context.Context) error {
-	p, err := newSLSProducer(Topic)
+	p, err := newSLSProducerFunc(Topic)
 	if err != nil {
 		return err
 	}

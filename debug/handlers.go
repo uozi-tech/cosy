@@ -30,8 +30,8 @@ import (
 var startupTime = time.Now()
 
 var (
-	queryCorrelationLogs = cosylogger.QueryCorrelationLogs
-	hasSLSSupport        = cosylogger.HasSLSSupport
+	queryCorrelationLogs    = cosylogger.QueryCorrelationLogs
+	canQueryCorrelationLogs = cosylogger.CanQueryCorrelationLogs
 )
 
 // sync.Pool optimizations for debug handlers
@@ -1056,7 +1056,7 @@ func handleRequestDetail(c *gin.Context) {
 
 func requestTraceWithPreferredLogs(ctx context.Context, trace *RequestTrace) *RequestTrace {
 	result := *trace
-	if trace.CorrelationID == "" || !hasSLSSupport() {
+	if trace.CorrelationID == "" || !canQueryCorrelationLogs() {
 		return &result
 	}
 

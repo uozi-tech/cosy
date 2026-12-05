@@ -68,6 +68,7 @@ func Init(mode string) {
 	defer loggerLifecycle.Unlock()
 
 	closeDefaultSLSWriter()
+	stopLogIntakeLocked(false)
 
 	// First, define our level-handling logic.
 	highPriority := zap.LevelEnablerFunc(func(lvl zapcore.Level) bool {
@@ -132,6 +133,16 @@ func Init(mode string) {
 	if settings.SLSSettings.Enable() {
 		addSLSSupport(mode, highPriority, lowPriority)
 	}
+
+	destinationCoreInstalled = false
+	loggerMode = mode
+	loggerLevels = zap.LevelEnablerFunc(func(lvl zapcore.Level) bool {
+		return highPriority(lvl) || lowPriority(lvl)
+	})
+	startLogIntakeLocked()
+	if hasRuntimeDestinations() {
+		installDestinationCoreLocked()
+	}
 }
 
 // AddSLSSupport adds SLS logging support to the existing logger
@@ -168,12 +179,21 @@ func addSLSSupport(mode string, highPriority, lowPriority zap.LevelEnablerFunc) 
 	replaceDefaultSLSWriter(slsWriter)
 }
 
-// Sync flushes any buffered log entries.
+// Sync flushes any buffered log entries. It also closes every log
+// destination, the direct writer's included, after sending what they hold
+// within [log_intake] FlushTimeoutSeconds.
 func Sync() {
 	loggerLifecycle.Lock()
 	defer loggerLifecycle.Unlock()
+	// Audit records of the last requests are still being built after the
+	// server has drained; give them part of the flush budget to reach the
+	// destinations before those close. SLS alone keeps its old behavior.
+	if hasAuditDestinations() {
+		waitForAudits(flushTimeout() / 2)
+	}
 	_ = GetLogger().Sync()
 	closeDefaultSLSWriter()
+	stopLogIntakeLocked(true)
 }
 
 // GetLogger returns the logger.

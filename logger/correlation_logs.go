@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"strconv"
 	"strings"
+	"sync/atomic"
 
 	"github.com/uozi-tech/cosy/settings"
 	"github.com/uozi-tech/cosy/sls"
@@ -15,10 +16,41 @@ const correlationLogPageSize = 100
 
 type correlationLogPageFetcher func(context.Context, sls.GetLogsRequest) ([]map[string]string, error)
 
+// CorrelationLogQuery loads the run-log entries of one correlation ID in the
+// time range [from, to] (Unix seconds).
+type CorrelationLogQuery func(ctx context.Context, correlationID string, from, to int64) ([]LogItem, error)
+
+var correlationLogQuery atomic.Pointer[CorrelationLogQuery]
+
+// SetCorrelationLogQuery replaces how QueryCorrelationLogs reads the run
+// log, for a run log that is not SLS (the direct writer's log store, for
+// one). nil restores the SLS query.
+func SetCorrelationLogQuery(q CorrelationLogQuery) {
+	if q == nil {
+		correlationLogQuery.Store(nil)
+		return
+	}
+	correlationLogQuery.Store(&q)
+}
+
+// CanQueryCorrelationLogs reports whether QueryCorrelationLogs can return
+// anything: a query was set, or SLS is available.
+func CanQueryCorrelationLogs() bool {
+	return correlationLogQuery.Load() != nil || HasSLSSupport()
+}
+
 // QueryCorrelationLogs loads Default Log entries for one request or background
-// task. It automatically walks all SLS result pages until exhausted or the
-// caller cancels the request.
+// task, through the query set with SetCorrelationLogQuery or, by default,
+// from SLS, walking all result pages until exhausted or the caller cancels
+// the request.
 func QueryCorrelationLogs(ctx context.Context, correlationID string, from, to int64) ([]LogItem, error) {
+	if q := correlationLogQuery.Load(); q != nil {
+		return (*q)(ctx, correlationID, from, to)
+	}
+	return querySLSCorrelationLogs(ctx, correlationID, from, to)
+}
+
+func querySLSCorrelationLogs(ctx context.Context, correlationID string, from, to int64) ([]LogItem, error) {
 	if !HasSLSSupport() {
 		return nil, nil
 	}

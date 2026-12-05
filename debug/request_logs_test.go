@@ -11,9 +11,9 @@ import (
 )
 
 func TestRequestTraceWithPreferredLogsUsesCorrelationLogs(t *testing.T) {
-	previousHasSLS := hasSLSSupport
+	previousHasSLS := canQueryCorrelationLogs
 	previousQuery := queryCorrelationLogs
-	hasSLSSupport = func() bool { return true }
+	canQueryCorrelationLogs = func() bool { return true }
 	queryCorrelationLogs = func(_ context.Context, correlationID string, from, to int64) ([]logger.LogItem, error) {
 		if correlationID != "correlation-1" {
 			t.Fatalf("unexpected correlation id: %q", correlationID)
@@ -29,7 +29,7 @@ func TestRequestTraceWithPreferredLogsUsesCorrelationLogs(t *testing.T) {
 		}}, nil
 	}
 	t.Cleanup(func() {
-		hasSLSSupport = previousHasSLS
+		canQueryCorrelationLogs = previousHasSLS
 		queryCorrelationLogs = previousQuery
 	})
 
@@ -58,11 +58,11 @@ func TestRequestTraceWithPreferredLogsUsesCorrelationLogs(t *testing.T) {
 }
 
 func TestRequestTraceWithPreferredLogsFallsBackToSessionLogs(t *testing.T) {
-	previousHasSLS := hasSLSSupport
+	previousHasSLS := canQueryCorrelationLogs
 	previousQuery := queryCorrelationLogs
-	hasSLSSupport = func() bool { return true }
+	canQueryCorrelationLogs = func() bool { return true }
 	t.Cleanup(func() {
-		hasSLSSupport = previousHasSLS
+		canQueryCorrelationLogs = previousHasSLS
 		queryCorrelationLogs = previousQuery
 	})
 
@@ -93,15 +93,15 @@ func TestRequestTraceWithPreferredLogsFallsBackToSessionLogs(t *testing.T) {
 }
 
 func TestRequestTraceWithPreferredLogsSkipsSLSWhenUnavailable(t *testing.T) {
-	previousHasSLS := hasSLSSupport
+	previousHasSLS := canQueryCorrelationLogs
 	previousQuery := queryCorrelationLogs
-	hasSLSSupport = func() bool { return false }
+	canQueryCorrelationLogs = func() bool { return false }
 	queryCorrelationLogs = func(context.Context, string, int64, int64) ([]logger.LogItem, error) {
 		t.Fatal("SLS query must not run without an active producer")
 		return nil, nil
 	}
 	t.Cleanup(func() {
-		hasSLSSupport = previousHasSLS
+		canQueryCorrelationLogs = previousHasSLS
 		queryCorrelationLogs = previousQuery
 	})
 

@@ -21,7 +21,7 @@ import (
 type SessionLogger struct {
 	RequestID     string
 	CorrelationID string
-	Logs          *LogBuffer // Bounded fallback when the default SLS producer is unavailable.
+	Logs          *LogBuffer // Bounded fallback when no remote run log (SLS or a runtime destination) is available.
 	Logger        *zap.SugaredLogger
 }
 
@@ -173,7 +173,7 @@ func (s *SessionLogger) Fatalf(format string, args ...any) {
 
 func (s *SessionLogger) logSession(level zapcore.Level, message string) {
 	s.write(level, message, 2, FieldLogType, LogTypeSession)
-	if HasSLSSupport() || s.Logs == nil {
+	if HasRemoteRuntimeLogs() || s.Logs == nil {
 		return
 	}
 	_, file, line, ok := runtime.Caller(3)
@@ -220,7 +220,7 @@ func (s *SessionLogger) logSQL(level zapcore.Level, message, caller string) {
 		entry.Caller = zapcore.EntryCaller{Defined: true, File: file, Line: line}
 		entry.Write(zap.String(FieldLogType, LogTypeSQL), zap.String(FieldDBCaller, caller))
 	}
-	if !HasSLSSupport() && s.Logs != nil {
+	if !HasRemoteRuntimeLogs() && s.Logs != nil {
 		s.Logs.Append(LogItem{
 			Time:    time.Now().Unix(),
 			Level:   level,
@@ -267,20 +267,28 @@ func LogPanicWithContext(ctx context.Context, recovered any) {
 		return
 	}
 
+	// Create log entry with type field
+	logEntry := map[string]any{
+		"level": "critical",
+		"type":  "Panic",
+		"msg":   string(jsonData),
+		"time":  time.Now().Unix(),
+	}
+	logData, marshalErr := json.Marshal(logEntry)
+
 	// Send directly to SLS DefaultStore to avoid console duplication
 	if settings.SLSSettings.Enable() {
 		slsWriter := NewSLSWriter(settings.SLSSettings.DefaultLogStoreName)
 		if err := slsWriter.InitProducer(); err == nil {
-			// Create log entry with type field
-			logEntry := map[string]any{
-				"level": "critical",
-				"type":  "Panic",
-				"msg":   string(jsonData),
-				"time":  time.Now().Unix(),
-			}
-			if logData, marshalErr := json.Marshal(logEntry); marshalErr == nil {
+			if marshalErr == nil {
 				slsWriter.Write(logData)
 			}
 		}
+	}
+
+	// The runtime destinations get the same entry, bypassing the console
+	// for the same reason.
+	if marshalErr == nil && hasRuntimeDestinations() {
+		_, _ = destinationWriter{}.Write(logData)
 	}
 }

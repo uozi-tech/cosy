@@ -1,6 +1,6 @@
 # 会话日志 (Session Logger)
 
-会话日志为每个 HTTP 请求或后台任务提供独立的日志上下文。日志会实时写入默认日志，并通过 `correlation_id` 与 API 审计记录或协程追踪关联。Default Log 的 SLS producer 可用时不保留请求级日志切片；SLS 不可用时使用 1 MiB 的有界缓冲回退。
+会话日志为每个 HTTP 请求或后台任务提供独立的日志上下文。日志会实时写入默认日志，并通过 `correlation_id` 与 API 审计记录或协程追踪关联。运行日志有远端去向（SLS producer 可用，或配置了 [日志直写](./log-intake) 的 `DefaultLogStoreID`、注册了运行日志去向）时不保留请求级日志切片；都没有时使用 1 MiB 的有界缓冲回退。
 
 ## 功能特性
 
@@ -8,7 +8,7 @@
 - 📝 **实时输出**：直接写入控制台、文件；SLS 可用时同时写入 Default Log SLS
 - 🎯 **上下文感知**：基于 Gin 上下文创建，自动获取请求相关信息
 - 📊 **级别分离**：支持不同日志级别的记录和处理
-- 🧠 **有界内存**：无 SLS 时每个 SessionLogger 最多保留 1 MiB 回退日志；有 SLS 时 producer 队列满会施加背压，不以扩张内存或丢弃条目换取吞吐
+- 🧠 **有界内存**：没有远端运行日志时每个 SessionLogger 最多保留 1 MiB 回退日志；有 SLS 时 producer 队列满会施加背压，不以扩张内存或丢弃条目换取吞吐
 
 ## 日志关联字段
 

@@ -9,6 +9,7 @@ import (
 	"runtime/debug"
 	"runtime/pprof"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/gin-gonic/gin"
@@ -40,6 +41,24 @@ var CosyLogBufferCtxKey = cosyLogBufferCtxKey{}
 type MonitorReporter func(requestID string, logMap map[string]string)
 
 var globalMonitorReporter MonitorReporter
+
+// auditsInFlight counts audit goroutines still building or sending their
+// record. The goroutine runs after the response is written, so a server
+// drained for shutdown can still have some when logger.Sync runs.
+var auditsInFlight atomic.Int64
+
+// waitForAudits waits until no audit goroutine is running or the timeout
+// passes, and reports which.
+func waitForAudits(timeout time.Duration) bool {
+	deadline := time.Now().Add(timeout)
+	for auditsInFlight.Load() > 0 {
+		if time.Now().After(deadline) {
+			return false
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	return true
+}
 
 // SetMonitorReporter sets the global monitor reporter function
 func SetMonitorReporter(reporter MonitorReporter) {
@@ -237,7 +256,9 @@ func AuditMiddleware(logMapHandler func(*gin.Context, map[string]string)) gin.Ha
 		}
 		latency := time.Since(startTime).String()
 
+		auditsInFlight.Add(1)
 		go func() {
+			defer auditsInFlight.Add(-1)
 			defer func() {
 				if r := recover(); r != nil {
 					Error(r)
@@ -283,22 +304,26 @@ func AuditMiddleware(logMapHandler func(*gin.Context, map[string]string)) gin.Ha
 				monitorReporter(requestId, logMap)
 			}
 
-			if !settings.SLSSettings.Enable() {
-				return
+			// The audit destinations and SLS are independent: either, both
+			// or neither may be configured, and each gets the same logMap.
+			if hasAuditDestinations() {
+				sendToDestinations(KindAudit, time.Now(), mapFields(logMap))
 			}
 
-			slsLog := sls.GenerateLog(uint32(time.Now().Unix()), logMap)
+			if settings.SLSSettings.Enable() {
+				slsLog := sls.GenerateLog(uint32(time.Now().Unix()), logMap)
 
-			// Use audit producer for API audit logs
-			auditProducer := GetAuditProducer()
-			if auditProducer != nil {
-				err := auditProducer.SendLog(settings.SLSSettings.ProjectName,
-					settings.SLSSettings.APILogStoreName, Topic, settings.SLSSettings.GetSource(), slsLog)
-				if err != nil {
-					Error(err)
+				// Use audit producer for API audit logs
+				auditProducer := GetAuditProducer()
+				if auditProducer != nil {
+					err := slsSendLog(auditProducer, settings.SLSSettings.ProjectName,
+						settings.SLSSettings.APILogStoreName, Topic, settings.SLSSettings.GetSource(), slsLog)
+					if err != nil {
+						Error(err)
+					}
+				} else {
+					Warn("Audit SLS producer not initialized for API audit logging")
 				}
-			} else {
-				Warn("Audit SLS producer not initialized for API audit logging")
 			}
 		}()
 	}

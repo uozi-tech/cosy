@@ -6,7 +6,7 @@
 
 LogBuffer 提供通用的进程内日志收集机制，适合调用方显式管理的小型、短生命周期数据集。`NewLimitedLogBuffer` 可按序列化后的字节数限制容量，并在达到上限时写入截断标记。
 
-Cosy 的 SessionLogger 与 GORM Logger 始终写入默认日志，并用 `correlation_id` 关联 API Log 或协程追踪。Default Log 的 SLS producer 初始化成功时，不再把 Session/SQL 日志保留在请求内存中；未接 SLS 或 producer 初始化失败时，使用 1 MiB 的有界 LogBuffer 作为兼容回退。
+Cosy 的 SessionLogger 与 GORM Logger 始终写入默认日志，并用 `correlation_id` 关联 API Log 或协程追踪。运行日志有远端去向时（Default Log 的 SLS producer 初始化成功，或启用了[日志直写](./log-intake)的运行日志、注册了运行日志去向），不再把 Session/SQL 日志保留在请求内存中；都没有时使用 1 MiB 的有界 LogBuffer 作为兼容回退。
 
 ## API 参考
 

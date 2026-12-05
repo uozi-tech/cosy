@@ -135,6 +135,7 @@ export default defineConfig({
           { text: '中间件', link: '/logger/middleware' },
           { text: '会话日志', link: '/logger/session' },
           { text: 'SLS 集成', link: '/logger/sls-integration' },
+          { text: '日志直写', link: '/logger/log-intake' },
           { text: 'GORM 集成', link: '/logger/gorm-integration' },
         ]
       },

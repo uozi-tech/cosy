@@ -63,6 +63,47 @@ func InitSLS(ctx context.Context)
 **参数：**
 - `ctx`: 上下文，用于控制生产者生命周期
 
+### HasSLSSupport / HasRemoteRuntimeLogs
+```go
+func HasSLSSupport() bool
+func HasRemoteRuntimeLogs() bool
+```
+
+`HasSLSSupport` 表示 Default Log 的 SLS producer 已初始化（可读 SLS）。`HasRemoteRuntimeLogs` 表示运行日志有任何远端去向（SLS、日志直写或注册的运行日志去向），会话日志据此决定是否进内存缓冲。
+
+## 日志去向与日志直写
+
+详见 [日志直写](./log-intake)。
+
+### RegisterDestination
+```go
+type Destination interface {
+    Send(t time.Time, fields [][2]string)
+    Close(ctx context.Context) error
+}
+
+func RegisterDestination(kind Kind, d Destination) (unregister func())
+```
+
+注册一个运行日志（`KindRuntime`）或审计日志（`KindAudit`）的去向。`Send` 不能阻塞，也不能经 cosy 的 logger 写日志。`Sync` 会关闭并移除所有去向。
+
+### LogIntakeStats
+```go
+func LogIntakeStats() map[string]logintake.Stats
+```
+
+返回直写发送端的计数，键为 `api` 与 `default`。
+
+### SetCorrelationLogQuery / CanQueryCorrelationLogs
+```go
+type CorrelationLogQuery func(ctx context.Context, correlationID string, from, to int64) ([]LogItem, error)
+
+func SetCorrelationLogQuery(q CorrelationLogQuery)
+func CanQueryCorrelationLogs() bool
+```
+
+替换 `QueryCorrelationLogs` 读取关联日志的方式；传 `nil` 恢复默认的 SLS 查询。调试页按 `CanQueryCorrelationLogs` 决定是否查询。
+
 ### NewLogBuffer
 ```go
 func NewLogBuffer() *LogBuffer
