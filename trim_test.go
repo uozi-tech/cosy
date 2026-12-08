@@ -142,6 +142,30 @@ func TestBindAndValidRequiredRejectsBlankAfterTrim(t *testing.T) {
 	assert.Equal(t, http.StatusNotAcceptable, recorder.Code)
 }
 
+type trimBindOptional struct {
+	Content *string `json:"content" binding:"notrim"`
+	Extra   any     `json:"extra" binding:"notrim"`
+}
+
+// A bare notrim must not turn an absent pointer or interface field into a
+// validation failure: it is a no-op rule, not an implicit required.
+func TestBindAndValidNoTrimAllowsNilPointer(t *testing.T) {
+	context, recorder := newJSONTestContext(t, http.MethodPost, "/bind", `{}`)
+	var target trimBindOptional
+
+	require.True(t, BindAndValid(context, &target), recorder.Body.String())
+	assert.Nil(t, target.Content)
+	assert.Nil(t, target.Extra)
+
+	context, recorder = newJSONTestContext(t, http.MethodPost, "/bind", `{"content":" c\n","extra":" e "}`)
+	target = trimBindOptional{}
+
+	require.True(t, BindAndValid(context, &target), recorder.Body.String())
+	require.NotNil(t, target.Content)
+	assert.Equal(t, " c\n", *target.Content)
+	assert.Equal(t, " e ", target.Extra)
+}
+
 func TestBindAndValidTrimsMapTarget(t *testing.T) {
 	context, _ := newJSONTestContext(t, http.MethodPost, "/bind", `{"a":" x ","b":[" y "]}`)
 	target := map[string]any{}
