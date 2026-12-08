@@ -51,7 +51,9 @@ func init() {
 	}
 
 	// notrim only switches off trimming; as a validation it always passes.
-	err = v.RegisterValidation(NoTrimRule, func(validator.FieldLevel) bool { return true })
+	// It runs even for a nil pointer or interface: otherwise the validator
+	// reports a bare notrim on an absent *string or any field as a failure.
+	err = v.RegisterValidation(NoTrimRule, func(validator.FieldLevel) bool { return true }, true)
 	if err != nil {
 		logger.Fatal(err)
 	}
