@@ -38,6 +38,8 @@ func TestValidateMapBuiltins(t *testing.T) {
 		{name: "oneof quoted", value: "read only", rule: "oneof='read only' write", valid: true},
 		{name: "hostname port", value: "example.com:443", rule: "hostname_port", valid: true},
 		{name: "invalid hostname port", value: "example.com:70000", rule: "hostname_port", valid: false},
+		{name: "notrim is a no-op", value: " cosy ", rule: "required,notrim,max=6", valid: true},
+		{name: "notrim keeps later rules", value: "", rule: "notrim,required", valid: false},
 		{name: "dive", value: []any{"one.example:80", "two.example:443"}, rule: "required,dive,hostname_port", valid: true},
 		{name: "invalid dive", value: []any{"one.example:80", "bad"}, rule: "required,dive,hostname_port", valid: false},
 	}

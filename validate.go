@@ -49,6 +49,12 @@ func init() {
 	if err != nil {
 		logger.Fatal(err)
 	}
+
+	// notrim only switches off trimming; as a validation it always passes.
+	err = v.RegisterValidation(NoTrimRule, func(validator.FieldLevel) bool { return true })
+	if err != nil {
+		logger.Fatal(err)
+	}
 }
 
 // GetValidator returns the validator instance.
@@ -101,7 +107,9 @@ func (c *Ctx[T]) validate() (errs gin.H) {
 		c.Payload = make(gin.H)
 	}
 
-	// logger.Debug(c.Payload, c.rules)
+	// Trim before the rules run, so required rejects a blank value and
+	// db_unique compares the value that is about to be stored.
+	trimPayload(c.Payload, c.rules)
 
 	c.Payload["id"] = c.ID
 
@@ -168,6 +176,8 @@ func validateBatchUpdate[T any](c *Ctx[T]) (errs gin.H) {
 		return
 	}
 
+	trimPayload(data, c.rules)
+
 	errs = rulecheck.ValidateMap(v, data, c.rules)
 
 	if len(errs) > 0 {
@@ -197,6 +207,7 @@ func BindAndValid(c *gin.Context, target any) bool {
 	if err := bindJSONPayload(c, target); err != nil {
 		return abortBindError(c, err)
 	}
+	trimTarget(target)
 	if binding.Validator == nil {
 		return true
 	}

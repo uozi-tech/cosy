@@ -52,6 +52,12 @@ func compileBuiltin(name, param string, hasParam bool, token string, nullable bo
 			return nil, fmt.Errorf("omitzero does not accept parameters")
 		}
 		return omitEmptyCheck, nil
+	case "notrim":
+		// Only tells the payload pipeline not to trim the field.
+		if hasParam {
+			return nil, fmt.Errorf("notrim does not accept parameters")
+		}
+		return func(*validator.Validate, any) checkResult { return checkPass }, nil
 	case "omitnil":
 		if hasParam {
 			return nil, fmt.Errorf("omitnil does not accept parameters")

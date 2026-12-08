@@ -325,6 +325,10 @@ Cosy 支持多种 HTTP 协议，包括 HTTP/1.1、HTTP/2 和 HTTP/3：
 
 - `PayloadMaxBytes`：请求体大小上限（单位：字节），由 router 中间件对所有路由生效，CRUD 管线与 `BindAndValid` 内部再兜底一次。默认 `0` 表示使用内置上限 10 MiB；设置为负数关闭限制。超限请求会在解析前被拒绝：CRUD 管线返回 406，`BindAndValid` 返回 413。
 
+## 入参字符串修剪
+
+- `DisablePayloadTrim`：设置为 `true` 时关闭入参字符串的默认修剪。默认 `false`，即 CRUD 管线与 `BindAndValid` 会去掉每个字符串首尾的空白与不可见字符，详见[验证器 · 默认修剪](../validator/validator.md#默认修剪首尾空白与不可见字符)。只想放过个别字段时，优先用 `notrim` 规则，不要整体关闭。
+
 详细的配置说明，请参考：
 - [环境变量配置](environment-variables.md) - 环境变量的详细配置和使用方法
 - [协议支持配置](protocol.md) - 多协议支持和 HTTPS 的详细配置

@@ -22,6 +22,11 @@ type Server struct {
 	// them. 0 uses the built-in default (15s); so does a negative value, which
 	// is not a way to wait forever.
 	ShutdownTimeoutSeconds int `json:"shutdown_timeout_seconds"`
+	// DisablePayloadTrim turns off the default trimming of incoming strings
+	// (leading/trailing whitespace and invisible characters such as U+FEFF)
+	// in the CRUD pipeline and BindAndValid. Prefer exempting single fields
+	// with the notrim rule.
+	DisablePayloadTrim bool `json:"disable_payload_trim"`
 }
 
 var ServerSettings = &Server{
