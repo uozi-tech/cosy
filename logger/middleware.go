@@ -256,6 +256,10 @@ func AuditMiddleware(logMapHandler func(*gin.Context, map[string]string)) gin.Ha
 		}
 		latency := time.Since(startTime).String()
 
+		// The goroutine outlives the request, and gin hands c to the next
+		// request once this handler returns: everything it reads comes from
+		// a copy taken now.
+		snapshot := c.Copy()
 		auditsInFlight.Add(1)
 		go func() {
 			defer auditsInFlight.Add(-1)
@@ -266,11 +270,11 @@ func AuditMiddleware(logMapHandler func(*gin.Context, map[string]string)) gin.Ha
 			}()
 
 			// Skip audit logging if marked by SkipAuditMiddleware
-			if skipAudit, exists := c.Get(CosySkipAuditKey); exists && skipAudit.(bool) {
+			if skipAudit, exists := snapshot.Get(CosySkipAuditKey); exists && skipAudit.(bool) {
 				return
 			}
 
-			ctxLogs, ok := c.Get(CosyLogBufferKey)
+			ctxLogs, ok := snapshot.Get(CosyLogBufferKey)
 			var sqlLogsBytes []byte
 			if ok {
 				logs := ctxLogs.(*LogBuffer)
@@ -297,7 +301,7 @@ func AuditMiddleware(logMapHandler func(*gin.Context, map[string]string)) gin.Ha
 				"call_stack":       string(debug.Stack()),
 			}
 
-			logMapHandler(c, logMap)
+			logMapHandler(snapshot, logMap)
 
 			// Report to MonitorHub if available
 			if monitorReporter := GetMonitorReporter(); monitorReporter != nil {
