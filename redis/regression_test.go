@@ -92,6 +92,46 @@ func unreachable(t *testing.T) {
 	t.Cleanup(func() { rdb = previous })
 }
 
+// The prefix is a name, not a pattern: special characters in it must neither
+// match the keys of another application nor break the result.
+func TestKeysPrefixIsLiteral(t *testing.T) {
+	settings.Init("../app.ini")
+	scope := generateRandomKey(10)
+	for _, prefix := range []string{"a*", "a?", "[ab]", "[^x]", `a\b`, "a]", "*", "a"} {
+		t.Run(prefix, func(t *testing.T) {
+			s := *settings.RedisSettings
+			s.Prefix = scope + prefix
+			withSettings(t, s)
+			Init()
+
+			// matched by the prefix if that were a pattern
+			foreign := []string{scope + "a:key1", scope + "ab:key1", scope + "b:key1", scope + "abcdef:key1"}
+			for _, key := range foreign {
+				if key != buildKey("key1") {
+					require.NoError(t, rdb.Set(ctx, key, 1, 10*time.Second).Err())
+				}
+			}
+			defer rdb.Del(ctx, foreign...)
+			require.NoError(t, Set("key1", 1, 10*time.Second))
+			require.NoError(t, Set("key2", 1, 10*time.Second))
+			require.NoError(t, Set("other", 1, 10*time.Second))
+			defer func() { require.NoError(t, Del("key1", "key2", "other")) }()
+
+			// the pattern of the caller still is one
+			for pattern, want := range map[string][]string{
+				"key?":    {"key1", "key2"},
+				"key[2]":  {"key2"},
+				"*":       {"key1", "key2", "other"},
+				"missing": {},
+			} {
+				keys, err := Keys(pattern)
+				require.NoError(t, err)
+				assert.ElementsMatch(t, want, keys, pattern)
+			}
+		})
+	}
+}
+
 func TestTTL(t *testing.T) {
 	settings.Init("../app.ini")
 	Init()
