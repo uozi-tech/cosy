@@ -67,6 +67,34 @@ func RegisterMigrationsBeforeAutoMigrate(m []*gormigrate.Migration)
 
 此方法会在 GORM 的 `AutoMigrate` 函数执行之前执行迁移。适用于需要在表结构创建前进行一些预处理操作的场景。
 
+## 迁移失败
+
+自 `v1.38.0` 起，任何一个迁移返回错误都会终止启动。
+
+此前迁移返回 `model.WarringError` 时只记录一条警告并继续启动，同一阶段中排在它后面的迁移也不会执行。如果项目有意用它表示可以容忍的失败，请在初始化数据库之前开启原来的行为：
+
+```go
+import "github.com/uozi-tech/cosy/model"
+
+model.ContinueOnMigrationWarning(true)
+
+cosy.RegisterMigration([]*gormigrate.Migration{
+	{
+		ID: "202411270002",
+		Migrate: func(tx *gorm.DB) error {
+			if err := rebuildSearchIndex(tx); err != nil {
+				return &model.WarningError{Message: err.Error()}
+			}
+			return nil
+		},
+	},
+})
+```
+
+开启后，返回 `model.WarningError` 的迁移和同一阶段中排在它后面的迁移会留到下次启动时再执行，其他错误仍然终止启动。
+
+`model.WarringError` 是 `model.WarningError` 的旧名称（拼写错误），仍然可用，但已弃用。
+
 ## 迁移执行流程
 
 数据库迁移的执行顺序如下：
