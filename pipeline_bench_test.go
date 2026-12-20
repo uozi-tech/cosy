@@ -1,6 +1,7 @@
 package cosy
 
 import (
+	"reflect"
 	"testing"
 	"time"
 
@@ -51,7 +52,7 @@ func benchPipelineParse(b *testing.B) gin.H {
 
 func benchPipelineValidate(b *testing.B, payload gin.H) {
 	b.Helper()
-	if errs := rulecheck.ValidateMap(v, payload, benchPipelineRules); len(errs) != 0 {
+	if errs := rulecheck.ValidateMap(v, payload, benchPipelineRules, reflect.TypeFor[benchPipelineModel]()); len(errs) != 0 {
 		b.Fatal(errs)
 	}
 }

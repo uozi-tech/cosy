@@ -64,9 +64,9 @@ func init() {
 // GetValidator returns the validator instance.
 //
 // To override one of the rule names the compiled fast path implements
-// (email, url, date, safety_text, hostname_port, min, max, oneof) use
-// RegisterValidation: registering directly on the returned instance only
-// affects rules that reach the validator fallback.
+// (email, url, date, safety_text, hostname_port, min, max, len, gt, gte, lt,
+// lte, eq, ne, oneof) use RegisterValidation: registering directly on the
+// returned instance only affects rules that reach the validator fallback.
 func GetValidator() *validator.Validate {
 	return v
 }
@@ -135,7 +135,7 @@ func (c *Ctx[T]) validate() (errs gin.H) {
 
 	c.Payload["id"] = c.ID
 
-	errs = rulecheck.ValidateMap(v, c.Payload, c.rules)
+	errs = rulecheck.ValidateMap(v, c.Payload, c.rules, reflect.TypeFor[T]())
 
 	if len(errs) > 0 {
 		// logger.Debug(errs)
@@ -229,7 +229,7 @@ func validateBatchUpdate[T any](c *Ctx[T]) (errs gin.H) {
 
 	trimPayload(data, c.rules)
 
-	errs = rulecheck.ValidateMap(v, data, c.rules)
+	errs = rulecheck.ValidateMap(v, data, c.rules, reflect.TypeFor[T]())
 
 	if len(errs) > 0 {
 		// logger.Debug(errs)

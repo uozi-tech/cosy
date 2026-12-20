@@ -28,7 +28,7 @@ func newBenchmarkValidator() *validator.Validate {
 func BenchmarkRulecheckValidateMap(b *testing.B) {
 	b.ReportAllocs()
 	for b.Loop() {
-		if failures := ValidateMap(benchmarkValidator, benchmarkData, benchmarkRules); len(failures) != 0 {
+		if failures := ValidateMap(benchmarkValidator, benchmarkData, benchmarkRules, nil); len(failures) != 0 {
 			b.Fatal(failures)
 		}
 	}
