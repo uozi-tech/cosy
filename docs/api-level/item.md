@@ -96,6 +96,12 @@ func GetUser(c *gin.Context) {
 }
 ```
 
+自 `v1.38.0` 起，传给扫描函数的 `tx` 已经带有 `id = ?` 条件，并排除已软删除的记录，所以上面的例子最多返回一条记录。之前 `:id` 会被忽略，需要在函数中自行添加条件，否则会返回整张表。需要注意：
+
+- 使用的表或视图必须包含 `id` 列，模型有 `DeletedAt` 字段时还必须包含 `deleted_at` 列。
+- 需要读取已软删除的记录时，在扫描函数中使用 `tx.Unscoped()`。
+- 路由没有 `:id` 参数，且没有在钩子中设置 `ctx.ID` 时，不添加这些条件。
+
 ::: warning 注意
 `setScan` 不能和 `setTransformer` 一起使用，若同时使用，将只执行 `setScan` 函数。
 :::
@@ -126,13 +132,15 @@ func GetUser(c *gin.Context) {
 3. **Executed**
 4. 返回响应
 
+自 `v1.38.0` 起，路径中格式不正确的 ID 返回 400，规则见[删除](./delete.md#id-格式)；使用 `WithTransaction()` 时，提交事务失败会返回错误，而不是成功。
+
 ```mermaid
 flowchart TD
   A[请求到达] --> P[Prepare: 解析 ID 与 getHook 与 prepareHook]
   P --> BE[BeforeExecute Hook]
   BE --> DB[应用 GormScope 与 可选表 与 预加载与联结]
   DB --> SCAN{是否配置 Scan?}
-  SCAN -- 是 --> R[调用 scan]
+  SCAN -- 是 --> R[添加 ID 条件并调用 scan]
   R --> RERR{返回错误?}
   RERR -- 是 --> E[AbortWithError 错误响应] --> END
   RERR -- 否 --> RDATA1[写入 ctx.ResultData]
