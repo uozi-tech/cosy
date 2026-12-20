@@ -209,8 +209,10 @@ func (mh *MonitorHub) GetCurrentStats() *MonitorStats {
 	// 更新时间戳
 	mh.stats.LastUpdate = time.Now().Unix()
 
-	// Return copy
+	// Return copy; RequestStats keeps being updated in place
 	statsCopy := *mh.stats
+	requestStats := *mh.stats.RequestStats
+	statsCopy.RequestStats = &requestStats
 	return &statsCopy
 }
 

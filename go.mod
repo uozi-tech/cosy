@@ -6,6 +6,7 @@ require (
 	github.com/BurntSushi/toml v1.6.0
 	github.com/bsm/redislock v0.10.0
 	github.com/caarlos0/env/v11 v11.4.2
+	github.com/coder/websocket v1.8.17
 	github.com/elliotchance/orderedmap/v3 v3.2.0
 	github.com/fatih/color v1.19.0
 	github.com/gin-contrib/pprof v1.5.8
@@ -14,7 +15,6 @@ require (
 	github.com/go-gormigrate/gormigrate/v2 v2.1.7
 	github.com/go-playground/validator/v10 v10.30.6
 	github.com/google/pprof v0.0.0-20260507013755-92041b743c96
-	github.com/gorilla/websocket v1.5.4-0.20250319132907-e064f32e3674
 	github.com/guregu/null/v6 v6.0.0
 	github.com/jackc/pgx/v5 v5.10.0
 	github.com/oschwald/geoip2-golang/v2 v2.5.0
