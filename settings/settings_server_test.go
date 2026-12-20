@@ -2,6 +2,7 @@ package settings
 
 import (
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 )
@@ -10,7 +11,7 @@ import (
 var defaultServer = *ServerSettings
 
 func TestServerDefaults(t *testing.T) {
-	assert.Equal(t, Server{RunMode: "release"}, defaultServer)
+	assert.Equal(t, Server{RunMode: "release", EnableH2: true}, defaultServer)
 }
 
 func TestRunModeSources(t *testing.T) {
@@ -28,4 +29,22 @@ func TestRunModeSources(t *testing.T) {
 			assert.Equal(t, tt.want, ServerSettings.RunMode)
 		})
 	}
+}
+
+func TestServerTimeouts(t *testing.T) {
+	unset := &Server{}
+	assert.Equal(t, 10*time.Second, unset.ReadHeaderTimeout())
+	assert.Equal(t, 120*time.Second, unset.IdleTimeout())
+	assert.Zero(t, unset.ReadTimeout())
+	assert.Zero(t, unset.WriteTimeout())
+
+	set := &Server{ReadHeaderTimeoutSeconds: 1, IdleTimeoutSeconds: 2, ReadTimeoutSeconds: 3, WriteTimeoutSeconds: 4}
+	assert.Equal(t, 1*time.Second, set.ReadHeaderTimeout())
+	assert.Equal(t, 2*time.Second, set.IdleTimeout())
+	assert.Equal(t, 3*time.Second, set.ReadTimeout())
+	assert.Equal(t, 4*time.Second, set.WriteTimeout())
+
+	off := &Server{ReadHeaderTimeoutSeconds: -1, IdleTimeoutSeconds: -1}
+	assert.Negative(t, off.ReadHeaderTimeout())
+	assert.Negative(t, off.IdleTimeout())
 }

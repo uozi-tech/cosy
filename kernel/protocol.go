@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net"
 	"net/http"
+	"slices"
 	"sync"
 	"time"
 
@@ -71,6 +72,17 @@ func (pm *ProtocolManager) ShutdownAll(ctx context.Context) error {
 	return lastErr
 }
 
+// newHTTPServer creates the server for HTTP/1.1 and HTTP/2
+func newHTTPServer(handler http.Handler) *http.Server {
+	return &http.Server{
+		Handler:           handler,
+		ReadHeaderTimeout: settings.ServerSettings.ReadHeaderTimeout(),
+		ReadTimeout:       settings.ServerSettings.ReadTimeout(),
+		WriteTimeout:      settings.ServerSettings.WriteTimeout(),
+		IdleTimeout:       settings.ServerSettings.IdleTimeout(),
+	}
+}
+
 // HTTPServer implements HTTP/1.1 server
 type HTTPServer struct {
 	mu     sync.RWMutex
@@ -84,9 +96,7 @@ func NewHTTPServer() *HTTPServer {
 
 // Start starts the HTTP/1.1 server
 func (h *HTTPServer) Start(ctx context.Context, listener net.Listener, handler http.Handler) error {
-	server := &http.Server{
-		Handler: handler,
-	}
+	server := newHTTPServer(handler)
 	h.mu.Lock()
 	h.server = server
 	h.mu.Unlock()
@@ -139,34 +149,38 @@ type HTTPSServer struct {
 	enableH2  bool // Track if HTTP/2 is enabled
 }
 
+// withNextProtos returns a copy of tlsConfig, which the servers share, that
+// offers protocols as well.
+func withNextProtos(tlsConfig *tls.Config, protocols ...string) *tls.Config {
+	tlsConfig = tlsConfig.Clone()
+	tlsConfig.NextProtos = slices.Concat(tlsConfig.NextProtos, protocols)
+	return tlsConfig
+}
+
 // NewHTTPSServer creates a new HTTPS server with optional HTTP/2 support
 func NewHTTPSServer(tlsConfig *tls.Config) *HTTPSServer {
-	// Configure TLS for HTTP/2
-	if tlsConfig.NextProtos == nil {
-		tlsConfig.NextProtos = []string{}
-	}
-
 	enableH2 := settings.ServerSettings.EnableH2
 
 	// Add protocols to ALPN based on configuration
+	protocols := []string{"http/1.1"}
 	if enableH2 {
-		tlsConfig.NextProtos = append(tlsConfig.NextProtos, "h2", "http/1.1")
-	} else {
-		tlsConfig.NextProtos = append(tlsConfig.NextProtos, "http/1.1")
+		protocols = []string{"h2", "http/1.1"}
 	}
 
 	return &HTTPSServer{
-		tlsConfig: tlsConfig,
+		tlsConfig: withNextProtos(tlsConfig, protocols...),
 		enableH2:  enableH2,
 	}
 }
 
 // Start starts the HTTPS server with HTTP/2 support
 func (h *HTTPSServer) Start(ctx context.Context, listener net.Listener, handler http.Handler) error {
-	server := &http.Server{
-		Handler:   handler,
-		TLSConfig: h.tlsConfig,
-	}
+	server := newHTTPServer(handler)
+	server.TLSConfig = h.tlsConfig
+	// Leaving h2 out of NextProtos does not turn HTTP/2 off, net/http adds it.
+	server.Protocols = new(http.Protocols)
+	server.Protocols.SetHTTP1(true)
+	server.Protocols.SetHTTP2(h.enableH2)
 	h.mu.Lock()
 	h.server = server
 	h.mu.Unlock()
@@ -223,14 +237,8 @@ type HTTP3Server struct {
 
 // NewHTTP3Server creates a new HTTP/3 server
 func NewHTTP3Server(tlsConfig *tls.Config) *HTTP3Server {
-	// Configure TLS for HTTP/3
-	if tlsConfig.NextProtos == nil {
-		tlsConfig.NextProtos = []string{}
-	}
-	tlsConfig.NextProtos = append(tlsConfig.NextProtos, "h3")
-
 	return &HTTP3Server{
-		tlsConfig: tlsConfig,
+		tlsConfig: withNextProtos(tlsConfig, "h3"),
 	}
 }
 
