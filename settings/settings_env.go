@@ -2,6 +2,8 @@ package settings
 
 import (
 	"fmt"
+	"log"
+	"os"
 	"reflect"
 	"strings"
 
@@ -24,10 +26,35 @@ type envSnapshot struct {
 var envSnapshots = map[any]*envSnapshot{}
 
 func parseEnv(ptr any, prefix string) error {
-	return env.ParseWithOptions(ptr, env.Options{
+	options := env.Options{
+		Environment:           env.ToMap(os.Environ()),
 		Prefix:                envPrefix + prefix,
 		UseFieldNameByDefault: true,
-	})
+	}
+
+	fields, err := env.GetFieldParamsWithOptions(ptr, options)
+	if err != nil {
+		return err
+	}
+	for _, field := range fields {
+		if value := options.Environment[field.Key]; isServiceLink(field.Key, value) {
+			log.Printf("settings: ignoring %s=%s, Kubernetes sets it for a Service of that name; "+
+				"use settings.SetEnvPrefix to keep the names apart\n", field.Key, value)
+			delete(options.Environment, field.Key)
+		}
+	}
+
+	return env.ParseWithOptions(ptr, options)
+}
+
+// isServiceLink reports whether Kubernetes set the variable: every container
+// gets <NAME>_PORT=tcp://<ip>:<port> for each Service in its namespace.
+func isServiceLink(key, value string) bool {
+	if !strings.HasSuffix(key, "_PORT") {
+		return false
+	}
+	protocol, _, found := strings.Cut(value, "://")
+	return found && (protocol == "tcp" || protocol == "udp" || protocol == "sctp")
 }
 
 // applyEnv sets the fields the environment has a value for.
