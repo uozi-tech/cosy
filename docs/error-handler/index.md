@@ -206,7 +206,7 @@ func processItem() error {
 | `'字段' expected a map, got '类型'` | 需要对象 |
 | `error decoding '字段': 原因` | 时间、日期、`decimal` 等类型无法解析 |
 
-自 `v1.38.0` 起，错误文本不再包含提交的值，它会写入日志和响应，而提交的值可能是密码。直接调用 `map2struct.WeakDecode` 得到的错误文本也是如此，其状态码由调用方决定。
+自 `v1.38.0` 起，错误文本不再包含提交的值和 map 的键名（显示为 `labels[*]`），它会写入日志和响应，而提交的内容可能是密码。直接调用 `map2struct.WeakDecode` 得到的错误文本也是如此，其状态码由调用方决定。
 
 ## 声明 HTTP 状态码
 

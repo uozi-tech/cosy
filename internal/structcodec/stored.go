@@ -38,31 +38,44 @@ func FieldsOf(typ reflect.Type) Fields {
 
 // Type returns the type of the field for key, matched as Decode does, or nil.
 func (fields Fields) Type(key string) reflect.Type {
-	if fields.plan == nil {
-		return fields.element
-	}
-	if index, ok := fields.plan.index[key]; ok {
-		return fields.plan.fields[index].typ
-	}
-	if index, ok := fields.plan.lowerIndex[strings.ToLower(key)]; ok {
-		return fields.plan.fields[index].typ
-	}
-	return fields.plan.hidden[key]
+	typ, _ := fields.Types(key)
+	return typ
 }
 
-// ElementType returns the type of the elements of a list or map type, or nil.
-func ElementType(typ reflect.Type) reflect.Type {
+// Types is Type with the other types, if several fields have the name of key:
+// Decode fills all of them, a field of an embedded struct as well as the one
+// that shadows it.
+func (fields Fields) Types(key string) (typ reflect.Type, others []reflect.Type) {
+	if fields.plan == nil {
+		return fields.element, nil
+	}
+	index, ok := fields.plan.index[key]
+	if !ok {
+		index, ok = fields.plan.lowerIndex[strings.ToLower(key)]
+	}
+	if !ok {
+		return fields.plan.hidden[key], nil
+	}
+	field := &fields.plan.fields[index]
+	return field.typ, field.shadow
+}
+
+// Container returns the kind of a list or map type with the types of its keys
+// and elements, or reflect.Invalid for any other type.
+func Container(typ reflect.Type) (kind reflect.Kind, key, element reflect.Type) {
 	for typ != nil && registeredConverter(typ) == nil {
 		switch typ.Kind() {
 		case reflect.Pointer:
 			typ = typ.Elem()
 			continue
-		case reflect.Slice, reflect.Array, reflect.Map:
-			return typ.Elem()
+		case reflect.Slice, reflect.Array:
+			return typ.Kind(), nil, typ.Elem()
+		case reflect.Map:
+			return reflect.Map, typ.Key(), typ.Elem()
 		}
 		break
 	}
-	return nil
+	return reflect.Invalid, nil, nil
 }
 
 // Convert returns what Decode stores for input in a field of type typ.
@@ -112,7 +125,8 @@ func Stored(typ reflect.Type, input any) (value any, ok bool) {
 				return input, true
 			}
 		case map[string]any:
-			if kind == reflect.Map {
+			// Other keys may be the same once converted, as "1" and "01" for an int
+			if kind == reflect.Map && typ.Key().Kind() == reflect.String && registeredConverter(typ.Key()) == nil {
 				return input, true
 			}
 		}

@@ -408,10 +408,13 @@ func decodeFloatValue(input, target reflect.Value, path string) error {
 			text = "0"
 		}
 		value, err := strconv.ParseFloat(text, target.Type().Bits())
+		if err == nil && (math.IsNaN(value) || math.IsInf(value, 0)) { // spelled out
+			err = strconv.ErrSyntax
+		}
 		if err != nil {
 			return unparsable(path, "float", err)
 		}
-		target.SetFloat(value)
+		return setFloat(target, value, path)
 	default:
 		return unconvertible(path, target.Type(), input)
 	}
@@ -549,7 +552,7 @@ func decodeMapValue(raw any, input, target reflect.Value, path string) error {
 	for len(decodeErrors) < maxDecodeErrors && iterator.Next() {
 		key := reflect.New(target.Type().Key()).Elem()
 		value := reflect.New(target.Type().Elem()).Elem()
-		itemPath := keyPath(path, iterator.Key())
+		itemPath := keyPath(path)
 		if err := decodeReflect(iterator.Key().Interface(), key, itemPath); err != nil {
 			decodeErrors = appendDecodeErrors(decodeErrors, err)
 			continue
@@ -738,11 +741,9 @@ func indexPath(path string, index int) string {
 	return path + "[" + strconv.Itoa(index) + "]"
 }
 
-func keyPath(path string, key reflect.Value) string {
-	if key.Kind() == reflect.String {
-		return path + "[" + key.String() + "]"
-	}
-	return fmt.Sprintf("%s[%v]", path, key.Interface())
+// keyPath does not name the key, which is part of the request.
+func keyPath(path string) string {
+	return path + "[*]"
 }
 
 // parseTime accepts RFC 3339 (with or without fractional seconds) directly —

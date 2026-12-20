@@ -300,6 +300,13 @@ func omitEmptyCheck(validate *validator.Validate, value any) checkResult {
 	}
 }
 
+func defaultCheck(validate *validator.Validate, value any) checkResult {
+	if requiredCheck(validate, value) == checkFail {
+		return checkPass
+	}
+	return checkFail
+}
+
 // limitParam holds the parameter of a comparison parsed once per rule, in the
 // form each kind of number is compared in.
 type limitParam struct {

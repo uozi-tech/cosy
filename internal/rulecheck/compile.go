@@ -1,6 +1,7 @@
 package rulecheck
 
 import (
+	"cmp"
 	"errors"
 	"fmt"
 	"slices"
@@ -92,27 +93,22 @@ func compileRule(rule string, nullable bool) compiledRule {
 			if i == len(parts)-1 {
 				return compiledRule{err: errors.New("dive requires an element rule")}
 			}
-			elementRule := strings.Join(parts[i+1:], ",")
-			element := compileRule(elementRule, false)
-			if element.err != nil {
-				return element
+			dive, err := compileDive(parts[i+1:])
+			if err != nil {
+				return compiledRule{err: err}
 			}
-			nullableElement := compileRule(elementRule, true)
-			if nullableElement.err != nil {
-				return nullableElement
-			}
-			checks = append(checks, check{dive: &diveRule{
-				checks:         element.checks,
-				nullableChecks: nullableElement.checks,
-				rule:           elementRule,
-			}})
+			checks = append(checks, check{dive: dive})
 			break
 		}
 
 		if needsValidator(name, token) {
 			compiled := check{sent: fallbackCheck(token)}
 			if strings.ContainsRune(token, '|') {
-				compiled.stored = storedFallbackCheck(token)
+				alternatives, err := compileAlternatives(token)
+				if err != nil {
+					return compiledRule{err: err}
+				}
+				compiled.stored = alternatives
 			}
 			checks = append(checks, compiled)
 			continue
@@ -131,6 +127,60 @@ func compileRule(rule string, nullable bool) compiledRule {
 	}
 	typed := slices.ContainsFunc(checks, func(c check) bool { return !c.literal })
 	return compiledRule{checks: checks, typed: typed}
+}
+
+// compileDive compiles what follows dive. Between keys and endkeys it is about
+// the keys of a map.
+func compileDive(parts []string) (*diveRule, error) {
+	dive := new(diveRule)
+	if parts[0] == "keys" {
+		end := slices.Index(parts, "endkeys")
+		if end < 0 {
+			end = len(parts)
+		}
+		dive.hasKeys = true
+		dive.keyRule = strings.Join(parts[1:end], ",")
+		parts = parts[min(end+1, len(parts)):]
+	}
+	dive.rule = strings.Join(parts, ",")
+
+	keys, elements, nullable := compileRule(dive.keyRule, false), compileRule(dive.rule, false), compileRule(dive.rule, true)
+	dive.keyChecks, dive.checks, dive.nullableChecks = keys.checks, elements.checks, nullable.checks
+	return dive, cmp.Or(keys.err, elements.err, nullable.err)
+}
+
+// compileAlternatives compiles a token such as "lte=1|eq=5" for a stored value.
+// Comparisons are made here, because validator knows no decimal; it judges the
+// other alternatives.
+func compileAlternatives(token string) (checkFn, error) {
+	var alternatives []checkFn
+	for alternative := range strings.SplitSeq(token, "|") {
+		name, param, hasParam := strings.Cut(alternative, "=")
+		judge := storedFallbackCheck(alternative)
+		if !needsValidator(name, alternative) {
+			switch name {
+			case "min", "max", "gt", "gte", "lt", "lte", "len", "eq", "ne", "oneof":
+				compiled, err := compileBuiltin(name, param, hasParam, alternative, false)
+				if err != nil {
+					return nil, err
+				}
+				if compiled.stored != nil {
+					judge = compiled.stored
+				}
+			case "isdefault":
+				judge = defaultCheck
+			}
+		}
+		alternatives = append(alternatives, judge)
+	}
+	return func(validate *validator.Validate, value any) checkResult {
+		for _, judge := range alternatives {
+			if judge(validate, value) == checkPass {
+				return checkPass
+			}
+		}
+		return checkFail
+	}, nil
 }
 
 // needsValidator reports whether a token must be evaluated by validator itself:

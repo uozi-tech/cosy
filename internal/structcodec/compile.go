@@ -3,6 +3,7 @@ package structcodec
 import (
 	"fmt"
 	"reflect"
+	"slices"
 	"strings"
 )
 
@@ -26,6 +27,9 @@ func compilePlan(typ reflect.Type) (*decodePlan, error) {
 				last = plan.fields[last].next
 			}
 			plan.fields[last].next = i
+			if known := &plan.fields[first]; field.typ != known.typ && !slices.Contains(known.shadow, field.typ) {
+				known.shadow = append(known.shadow, field.typ)
+			}
 		} else {
 			plan.index[field.name] = i
 		}
