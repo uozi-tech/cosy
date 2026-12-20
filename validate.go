@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/http"
 	"reflect"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -32,6 +33,9 @@ func NewValidateError(errors map[string]any) *ValidateError {
 		Errors:  errors,
 	}
 }
+
+// uniqueRule is the token and the reported name of the uniqueness check.
+const uniqueRule = "db_unique"
 
 var v *validator.Validate
 
@@ -93,6 +97,33 @@ const ErrEmptyPayload = "empty payload"
 func abortEmptyPayload[T any](c *Ctx[T]) {
 	c.JSON(http.StatusNotAcceptable, NewValidateError(gin.H{"body": ErrEmptyPayload}))
 	c.Abort()
+}
+
+// normalizeRule returns the rules of a nested object as a map[string]any,
+// whichever map type they were given in, and any other rule as it is. The map
+// is a copy: the caller may share its own between requests.
+func normalizeRule(rule any) any {
+	mapType := reflect.TypeFor[map[string]any]()
+	value := reflect.ValueOf(rule)
+	if value.Kind() != reflect.Map || !value.CanConvert(mapType) {
+		return rule
+	}
+	nested := make(map[string]any, value.Len())
+	for k, rule := range value.Convert(mapType).Interface().(map[string]any) {
+		nested[k] = normalizeRule(rule)
+	}
+	return nested
+}
+
+// cutUniqueRule takes db_unique out of a rule: it is checked by a query, the
+// validator does not know it.
+func cutUniqueRule(rule string) (rest string, unique bool) {
+	if !strings.Contains(rule, uniqueRule) {
+		return rule, false
+	}
+	tokens := strings.Split(rule, ",")
+	others := slices.DeleteFunc(slices.Clone(tokens), func(token string) bool { return token == uniqueRule })
+	return strings.Join(others, ","), len(others) < len(tokens)
 }
 
 type ValidError struct {
@@ -157,7 +188,7 @@ func (c *Ctx[T]) validate() (errs gin.H) {
 				errs = make(gin.H, len(conflicts))
 			}
 			for _, v := range conflicts {
-				errs[v] = "db_unique"
+				errs[v] = uniqueRule
 			}
 			return
 		}
@@ -167,10 +198,31 @@ func (c *Ctx[T]) validate() (errs gin.H) {
 }
 
 // dropKeysWithoutRule removes the keys in place rather than rebuilding the map.
+// Rules for the fields of an object apply to the objects of a list as well.
 func dropKeysWithoutRule(payload, rules map[string]any) {
-	for k := range payload {
-		if _, ok := rules[k]; !ok {
+	for k, value := range payload {
+		rule, ok := rules[k]
+		if !ok {
 			delete(payload, k)
+			continue
+		}
+		if nestedRules, ok := rule.(map[string]any); ok {
+			eachObject(value, func(object map[string]any) { dropKeysWithoutRule(object, nestedRules) })
+		}
+	}
+}
+
+// eachObject calls fn with value, or with each element of a list, as far as
+// they are objects.
+func eachObject(value any, fn func(object map[string]any)) {
+	switch value := value.(type) {
+	case map[string]any:
+		fn(value)
+	case []any:
+		for _, element := range value {
+			if object, ok := element.(map[string]any); ok {
+				fn(object)
+			}
 		}
 	}
 }

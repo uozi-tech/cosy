@@ -2,11 +2,9 @@ package cosy
 
 import (
 	"context"
-	"strings"
 
 	"github.com/elliotchance/orderedmap/v3"
 	"github.com/gin-gonic/gin"
-	"github.com/spf13/cast"
 	"github.com/uozi-tech/cosy/model"
 	"gorm.io/gorm"
 )
@@ -110,13 +108,15 @@ func (c *Ctx[T]) SetItemKey(key string) *Ctx[T] {
 
 func (c *Ctx[T]) SetValidRules(rules gin.H) *Ctx[T] {
 	for k, rule := range rules {
-		c.rules[k] = rule
-		rule := cast.ToString(rule)
-		if strings.Contains(rule, "db_unique") {
-			c.unique = append(c.unique, k)
-			rules[k] = strings.ReplaceAll(rule, "db_unique", "")
-			rules[k] = strings.TrimRight(rule, ",")
+		if text, ok := rule.(string); ok {
+			text, unique := cutUniqueRule(text)
+			if unique {
+				c.unique = append(c.unique, k)
+			}
+			c.rules[k] = text
+			continue
 		}
+		c.rules[k] = normalizeRule(rule)
 	}
 
 	return c
