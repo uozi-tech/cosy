@@ -18,3 +18,10 @@ func TestLogIntakeFromJSONAndEnv(t *testing.T) {
   "FlushTimeoutSeconds": 1
 }}`)
 }
+
+func TestLogFromJSONAndEnv(t *testing.T) {
+	checkLogFileAndEnv(t, "app.json", `{
+  "log": {"FileMode": "0640", "ShowSQLValues": true},
+  "sls": {"FlushTimeoutSeconds": 7}
+}`)
+}
