@@ -77,8 +77,9 @@ func (w *SLSWriter) Write(p []byte) (n int, err error) {
 		settings.SLSSettings.GetSource(),
 		l,
 	)
-	if errors.Is(err, sls.ErrQueueFull) {
-		// The producer counts and reports these; zap would print a line each.
+	if errors.Is(err, sls.ErrQueueFull) || errors.Is(err, sls.ErrProducerClosed) {
+		// zap would print a line for each. The producer reports a full queue
+		// itself, and after Sync the console still has the entry.
 		return len(p), nil
 	}
 
