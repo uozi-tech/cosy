@@ -42,9 +42,19 @@ func InitRouter() {
     // 可以添加自定义认证中间件
     debugGroup := r.Group("/api", authMiddleware())
     
-    // 注册调试路由
+    // 注册调试路由，并开始采集数据
     debug.InitRouter(debugGroup)
 }
+```
+
+自 `v1.38.0` 起，数据采集从调用 `debug.InitRouter` 时开始，只导入 `debug` 包不再采集任何数据。需要自定义采集配置时，在 `debug.InitRouter` 之前调用 `debug.InitDebugSystem(config)`。
+
+#### 在 release 模式下使用
+
+自 `v1.38.0` 起，`Server.RunMode` 为 `release` 时，`debug.InitRouter` 默认既不注册路由也不采集数据，访问调试界面会得到 404。确实需要在生产环境使用时，请显式开启，并务必配置认证：
+
+```go
+debug.InitRouter(debugGroup, debug.WithReleaseMode())
 ```
 
 ### 2. 访问 Web UI
@@ -158,21 +168,21 @@ kernel.Run(ctx, "user-notification-sender", func(ctx context.Context) {
 
 ### 添加认证中间件示例
 
+内置的 Web UI 由浏览器直接打开，它发出的请求（页面、API 和 WebSocket）不会带 `Authorization: Bearer ...` 这类自定义凭据，只有浏览器自动附带的凭据才能让整个界面正常工作。因此请用 Cookie 认证，只检查 `Authorization` 请求头会让 Web UI 无法使用：
+
 ```go
 func authMiddleware() gin.HandlerFunc {
     return func(c *gin.Context) {
         // 检查用户身份验证
-        token := c.GetHeader("Authorization")
-        if !isValidToken(token) {
-            c.JSON(401, gin.H{"error": "Unauthorized"})
-            c.Abort()
+        token, err := c.Cookie("session")
+        if err != nil || !isValidToken(token) {
+            c.AbortWithStatusJSON(http.StatusUnauthorized, gin.H{"error": "Unauthorized"})
             return
         }
         
         // 检查用户权限
         if !hasDebugPermission(token) {
-            c.JSON(403, gin.H{"error": "Forbidden"})
-            c.Abort()
+            c.AbortWithStatusJSON(http.StatusForbidden, gin.H{"error": "Forbidden"})
             return
         }
         
@@ -181,3 +191,9 @@ func authMiddleware() gin.HandlerFunc {
 }
 ```
 
+登录接口写入这个 Cookie 时，请设置 `HttpOnly`、`Secure` 和 `SameSite`：
+
+```go
+c.SetSameSite(http.SameSiteStrictMode)
+c.SetCookie("session", token, 3600, "/", "", true, true)
+```
