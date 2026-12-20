@@ -1,9 +1,10 @@
 package redis
 
 import (
+	"uuid"
+
 	"context"
 	"github.com/bsm/redislock"
-	"github.com/google/uuid"
 	"github.com/spf13/cast"
 	"github.com/stretchr/testify/assert"
 	"github.com/uozi-tech/cosy/settings"
@@ -14,7 +15,7 @@ import (
 func TestObtainLock(t *testing.T) {
 	settings.Init("../app.ini")
 	Init()
-	scoped := uuid.NewString()
+	scoped := uuid.New().String()
 
 	for i := 0; i < 100; i++ {
 		t.Run(cast.ToString(i), func(t *testing.T) {

@@ -4,8 +4,8 @@ package model
 
 import (
 	"time"
+	"uuid"
 
-	"github.com/google/uuid"
 	"gorm.io/gorm"
 )
 
@@ -21,11 +21,7 @@ type Model struct {
 
 func (m *Model) BeforeCreate(tx *gorm.DB) error {
 	if m.ID == "" {
-		id, err := uuid.NewV7()
-		if err != nil {
-			return err
-		}
-		m.ID = id.String()
+		m.ID = uuid.NewV7().String()
 	}
 	return nil
 }
