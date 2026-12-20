@@ -165,6 +165,7 @@ type hiddenFields struct {
 
 type hiddenBase struct {
 	Owner string `json:"owner"`
+	Token string `json:"-"`
 }
 
 type hiddenModel struct {
@@ -179,11 +180,15 @@ func TestDecodeNeverWritesHiddenFields(t *testing.T) {
 	var got hiddenModel
 	require.NoError(t, Decode(map[string]any{
 		"-":      "secret",
-		"owner":  "somebody else",
+		"owner":  "somebody",
 		"name":   "visible",
 		"nested": map[string]any{"-": "dash"},
 	}, &got))
-	assert.Equal(t, hiddenModel{Name: "visible", Nested: hiddenFields{Dash: "dash"}}, got)
+	assert.Equal(t, hiddenModel{
+		hiddenBase: hiddenBase{Owner: "somebody"},
+		Name:       "visible",
+		Nested:     hiddenFields{Dash: "dash"},
+	}, got)
 }
 
 // The errors end up in logs and answers, and what was sent may be a password.
