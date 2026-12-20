@@ -95,3 +95,47 @@ func TestProcessChain_CreateOrModify_SkipNilStages(t *testing.T) {
 		}
 	}
 }
+
+// Delete and recover run the Executed stage after the GORM action, like create and modify.
+func TestProcessChain_DestroyOrRecover_RunsExecuted(t *testing.T) {
+	ctx := &Ctx[testModel]{}
+
+	order := make([]string, 0, 5)
+	appendOrder := func(s string) { order = append(order, s) }
+
+	pc := NewProcessChain[testModel](ctx)
+	pc.SetPrepare(func(ctx *Ctx[testModel]) { appendOrder("prepare") })
+	pc.SetBeforeExecute(func(ctx *Ctx[testModel]) { appendOrder("beforeExecute") })
+	pc.SetGormAction(func(ctx *Ctx[testModel]) { appendOrder("gormAction") })
+	pc.SetExecuted(func(ctx *Ctx[testModel]) { appendOrder("executed") })
+	pc.SetResponse(func(ctx *Ctx[testModel]) { appendOrder("response") })
+
+	pc.DestroyOrRecover()
+
+	expected := []string{"prepare", "beforeExecute", "gormAction", "executed", "response"}
+	if len(order) != len(expected) {
+		t.Fatalf("unexpected length: got %d want %d, order=%v", len(order), len(expected), order)
+	}
+	for i, step := range expected {
+		if order[i] != step {
+			t.Fatalf("unexpected step at %d: got %q want %q", i, order[i], step)
+		}
+	}
+}
+
+// An executed hook that aborts suppresses the response, as in CreateOrModify.
+func TestProcessChain_DestroyOrRecover_ExecutedAbortSkipsResponse(t *testing.T) {
+	ctx := &Ctx[testModel]{}
+
+	responded := false
+	pc := NewProcessChain[testModel](ctx)
+	pc.SetGormAction(func(ctx *Ctx[testModel]) {})
+	pc.SetExecuted(func(ctx *Ctx[testModel]) { ctx.abort = true })
+	pc.SetResponse(func(ctx *Ctx[testModel]) { responded = true })
+
+	pc.DestroyOrRecover()
+
+	if responded {
+		t.Fatal("response must not run after an executed hook aborted")
+	}
+}

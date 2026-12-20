@@ -45,3 +45,7 @@ flowchart TD
 也可以在 `GormScope` 中限制 SQL 查询条件来阻止越权的恢复操作
 
 在 `ExecutedHook` 中，`ctx.Model` 是恢复的记录，你可以执行其他操作，比如发送邮件，记录日志等。
+
+::: warning 注意
+`v1.38.0` 之前恢复操作不会调用 `ExecutedHook`。自 `v1.38.0` 起它在恢复之后、提交事务之前执行；使用 `WithTransaction()` 时在其中调用 `ctx.AbortWithError` 会回滚这次恢复。
+:::

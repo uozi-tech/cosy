@@ -4,8 +4,8 @@ package cosy
 //
 // Life cycle (fixed order, any stage may be nil and will be skipped):
 // Create/Update/Custom: [Prepare] -> [Validate] -> [BeforeDecode] -> [Decode] -> [BeforeExecute] -> [GormAction] -> [Executed] -> [Response]
-// Get/List: [Prepare] -> [BeforeExecute] -> [GormAction] -> [Response]
-// Delete/Recover: [Prepare] -> [BeforeExecute] -> [GormAction] -> [Response]
+// Get/List: [Prepare] -> [BeforeExecute] -> [GormAction] -> [Executed] -> [Response]
+// Delete/Recover: [Prepare] -> [BeforeExecute] -> [GormAction] -> [Executed] -> [Response]
 //
 // Notes:
 // - Each Set* method registers the corresponding stage function.
@@ -136,12 +136,15 @@ func (c *ProcessChain[T]) GetOrGetList() {
 	}
 }
 
-// DeleteOrRecover executes the process chain for delete or recover actions.
+// DestroyOrRecover executes the process chain for delete or recover actions. Like CreateOrModify, the
+// Executed stage runs after the GORM action inside the same transaction (when one is used), so an executed hook
+// that aborts rolls the delete / recover back.
 func (c *ProcessChain[T]) DestroyOrRecover() {
 	chain := []func(ctx *Ctx[T]){
 		c.prepare,
 		c.beforeExecute,
 		c.gormAction,
+		c.executed,
 	}
 
 	for _, fn := range chain {

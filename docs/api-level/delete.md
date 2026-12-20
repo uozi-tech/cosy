@@ -60,3 +60,7 @@ flowchart TD
 也可以在 `GormScope` 中限制 SQL 查询条件来阻止越权的删除操作，
 
 在 `ExecutedHook` 中，`ctx.OriginModel` 是原记录，可以执行其他操作，比如发送邮件，记录日志等。
+
+::: warning 注意
+`v1.38.0` 之前，删除（以及批量删除、恢复、批量恢复）虽然可以注册 `ExecutedHook`，但它不会被调用。自 `v1.38.0` 起，`ExecutedHook` 在删除操作之后、提交事务之前执行，与创建、修改一致：使用 `WithTransaction()` 时，在 `ExecutedHook` 中调用 `ctx.AbortWithError` 会回滚这次删除。
+:::
