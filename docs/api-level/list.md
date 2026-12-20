@@ -91,6 +91,8 @@ Query 请求参数说明
 
 :::: tip 提示
 如需同时查看已软删除的数据，可在查询参数中加入 `trash=true`。
+
+自 `v1.38.0` 起，回收站过滤条件里的表名由 GORM 按数据库方言加引号（使用模型表名，或 `SetTable` 指定的表名 / 别名），带前缀的表名（例如 sandbox 的 UUID 前缀）和保留字表名都能正常查询。
 ::::
 
 如果你的 API 使用 camelCase JSON，可以直接传 `sort_by=createdAt` 这类参数，Cosy 会自动映射为对应的数据库列 `created_at`。

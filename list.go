@@ -12,6 +12,7 @@ import (
 	"github.com/uozi-tech/cosy/model"
 	"github.com/uozi-tech/cosy/settings"
 	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
 )
 
 type ListService[T any] struct {
@@ -68,23 +69,16 @@ func (c *Ctx[T]) result() *gorm.DB {
 	result := model.UseDB(c.Context)
 
 	if cast.ToBool(c.Query("trash")) {
-		tableName := c.table
-		if c.table == "" {
-			stmt := &gorm.Statement{DB: model.UseDB(c.Context)}
-			err := stmt.Parse(&dbModel)
-			if err != nil {
-				c.AbortWithError(err)
-				return nil
-			}
-			tableName = stmt.Schema.Table
-		}
-
+		// clause.CurrentTable resolves to the statement's table when the SQL is built (the model's table, or the
+		// table / alias given to SetTable) and is quoted by the dialect, so prefixed table names and reserved
+		// words work on every database.
+		deletedAt := clause.Column{Table: clause.CurrentTable, Name: "deleted_at"}
 		resolvedModel := model.GetResolvedModel[T]()
-		if deletedAt, ok := resolvedModel.Fields["DeletedAt"]; !ok ||
-			(deletedAt.DefaultValue == "" || deletedAt.DefaultValue == "null") {
-			result = result.Unscoped().Where(tableName + ".deleted_at IS NOT NULL")
+		if field, ok := resolvedModel.Fields["DeletedAt"]; !ok ||
+			(field.DefaultValue == "" || field.DefaultValue == "null") {
+			result = result.Unscoped().Where("? IS NOT NULL", deletedAt)
 		} else {
-			result = result.Unscoped().Where(tableName + ".deleted_at != 0")
+			result = result.Unscoped().Where("? != 0", deletedAt)
 		}
 	}
 
