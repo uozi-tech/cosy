@@ -18,3 +18,12 @@ func TestLogIntakeFromYAMLAndEnv(t *testing.T) {
   flushtimeoutseconds: 1
 `)
 }
+
+func TestLogFromYAMLAndEnv(t *testing.T) {
+	checkLogFileAndEnv(t, "app.yaml", `log:
+  filemode: "0640"
+  showsqlvalues: true
+sls:
+  flushtimeoutseconds: 7
+`)
+}

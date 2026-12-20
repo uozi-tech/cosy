@@ -96,15 +96,12 @@ func captureRemotes(t *testing.T) (*remoteCapture, *httptest.Server) {
 
 	settleAudits(t)
 	prevSLS, prevIntake := settings.SLSSettings, *settings.LogIntakeSettings
-	prevAudit := auditProducer
+	prevAudit := auditProducer.Load()
 	prevDiag := logIntakeDiagnostics
 	t.Cleanup(func() {
 		settleAudits(t)
 		Sync()
-		if auditProducer != nil && auditProducer != prevAudit {
-			auditProducer.SafeClose()
-		}
-		auditProducer = prevAudit
+		auditProducer.Store(prevAudit)
 		newSLSProducerFunc, slsSendLog = prevFactory, prevSend
 		settings.SLSSettings = prevSLS
 		*settings.LogIntakeSettings = prevIntake
@@ -134,15 +131,12 @@ func configureRemotes(t *testing.T, srv *httptest.Server, withSLS, withIntake bo
 			FlushTimeoutSeconds: 2,
 		}
 	}
-	// What cosy.Boot does after logger.Init (InitAuditSLSProducer, without
-	// its goroutine that would outlive the test).
+	// What cosy.Boot does.
 	Init(gin.DebugMode)
 	if withSLS {
-		p, err := newSLSProducerFunc(Topic)
-		if err != nil {
+		if err := InitAuditSLSProducer(context.Background()); err != nil {
 			t.Fatal(err)
 		}
-		auditProducer = p
 	}
 }
 

@@ -1,5 +1,12 @@
 package settings
 
+import (
+	"fmt"
+	"os"
+	"strconv"
+	"strings"
+)
+
 type LogConfig struct {
 	// EnableRotate controls whether to use size-based log rotation.
 	// Default true to prevent unbounded growth.
@@ -10,6 +17,11 @@ type LogConfig struct {
 
 	// Dir is the directory to store the log files.
 	Dir string
+
+	// FileMode is the permission of the log files in octal, such as "0640"; the
+	// quotes are needed in YAML, TOML and JSON. It is applied to existing files
+	// too. Empty means 0644; with size-based rotation new files are 0600 then.
+	FileMode string
 
 	// EnableDateRotate controls whether to use time-based (daily) log rotation.
 	// If enabled, size-based rotation is ignored.
@@ -39,6 +51,22 @@ type LogConfig struct {
 	// using gzip. The default is not to perform compression. It only applies to
 	// size-based rotation.
 	Compress bool
+
+	// ShowSQLValues shows the bound values in SQL logs in release mode too.
+	// Debug mode always shows them.
+	ShowSQLValues bool
+}
+
+// FilePerm returns FileMode as a permission, 0644 when it is empty.
+func (c *LogConfig) FilePerm() (os.FileMode, error) {
+	if c.FileMode == "" {
+		return 0o644, nil
+	}
+	mode, err := strconv.ParseUint(strings.TrimPrefix(c.FileMode, "0o"), 8, 32)
+	if err != nil || mode > 0o777 || mode&0o600 != 0o600 {
+		return 0, fmt.Errorf("log FileMode %q is not an octal permission that lets the owner read and write; write it like \"0640\", quoted in YAML", c.FileMode)
+	}
+	return os.FileMode(mode), nil
 }
 
 var LogSettings = &LogConfig{

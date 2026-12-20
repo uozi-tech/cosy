@@ -10,6 +10,7 @@
 - 📊 **SQL 日志集成**：自动收集和关联 SQL 执行日志
 - ⚡ **异步处理**：后台异步发送日志，不影响请求性能
 - 🔗 **上下文传递**：在整个请求生命周期中传递日志上下文
+- 🔒 **默认脱敏**：密码、令牌等凭证在记录送出前遮盖
 
 ## 快速开始
 
@@ -72,10 +73,55 @@ func AuditMiddleware(logMapHandler func(*gin.Context, map[string]string)) gin.Ha
 创建审计中间件实例。
 
 **参数：**
-- `logMapHandler`: 可选的自定义日志处理器函数，接收 Gin 上下文和日志映射
+- `logMapHandler`: 可选的自定义日志处理器函数，接收 Gin 上下文和日志映射，可以为 `nil`
+
+处理器拿到的 `logMap` 已经[脱敏](#脱敏)，它对 `logMap` 的修改会进入所有去向。处理器 panic 时记录仍会送出，但 `req_body`、`resp_body`、`session_logs` 会被移除，因为处理器可能还没来得及隐藏其中的内容。
 
 **返回：**
 - `gin.HandlerFunc`: Gin 中间件函数
+
+### SkipAuditMiddleware / SkipAuditBodyMiddleware
+
+```go
+// 整条请求不审计
+r.GET("/healthz", logger.SkipAuditMiddleware(), handler)
+
+// 仍然审计，但不记录请求体和响应体（自 v1.38.0 起）
+r.POST("/secrets", logger.SkipAuditBodyMiddleware(), handler)
+```
+
+两者都挂在路由或路由组上，并放在其他中间件之前。
+
+## 脱敏
+
+自 v1.38.0 起，审计记录在交给 `logMapHandler` 和任何去向（调试面板、SLS、日志直写、自定义去向）之前，先把下列内容的值换成 `[REDACTED]`（URL 和表单中是编码后的 `%5BREDACTED%5D`）：
+
+- 请求头和响应头中的 `Authorization`、`Proxy-Authorization`、`Cookie`、`Set-Cookie`
+- 名称包含 `password`、`token` 或 `secret`（不区分大小写）的请求头、响应头、查询参数、表单字段和 JSON 字段。嵌套的对象和数组、JSON 字符串中的 JSON、URL 中的参数，以及超长被截断的内容也会处理；字段的值是对象或数组时整体替换
+
+可以在启动服务前扩展或替换规则：
+
+```go
+rules := logger.DefaultAuditMaskRules()
+rules.Headers = append(rules.Headers, "X-Session-Id")     // 总是遮盖的请求头、响应头
+rules.Contains = append(rules.Contains, "id_number")      // 名称包含即遮盖
+rules.Exclude = append(rules.Exclude, "max_tokens")       // 完整名称，不按 Contains 遮盖
+logger.SetAuditMaskRules(rules)
+
+// 不做内置脱敏，完全由 logMapHandler 处理
+logger.SetAuditMaskRules(logger.AuditMaskRules{})
+```
+
+只按名称识别，以下内容不会遮盖，需要时在 `logMapHandler` 中处理，或用 `SkipAuditBodyMiddleware` 关闭该路由的请求体和响应体：
+
+- XML、GraphQL 语句和其他纯文本中的值
+- URL 路径中的参数，例如 `/reset/:token`
+- `session_logs`，即业务代码写入的会话日志和 SQL。SQL 的参数值见 [GORM 日志](./gorm-integration#参数值)
+
+::: warning 从 v1.37 及更早版本升级
+- 名称里含 `token` 的普通字段也会被遮盖，例如 `max_tokens`、`token_count`。需要保留的请加入 `Exclude`
+- 已在 `logMapHandler` 中自行脱敏的项目不需要改动，处理器照常运行，只是拿到的值已经遮盖。依赖原始值的处理器（例如从 `logMap["req_header"]` 里解析令牌）请改为从 `c` 读取，`c.GetHeader` 返回的仍是原值
+:::
 
 ## 上下文键常量
 
@@ -85,6 +131,8 @@ func AuditMiddleware(logMapHandler func(*gin.Context, map[string]string)) gin.Ha
 const (
     CosyLogBufferKey = "cosy_log_buffer"   // 日志缓冲区
     CosyRequestIDKey = "cosy_request_id"   // 请求 ID
+    CosySkipAuditKey = "cosy_skip_audit"   // 为 true 时不审计
+    CosySkipAuditBodyKey = "cosy_skip_audit_body" // 为 true 时不记录请求体和响应体
 )
 ```
 
@@ -126,6 +174,18 @@ func SomeHandler(c *gin.Context) {
 | `session_logs` | string | 会话期间的日志（JSON 格式） |
 | `is_websocket` | string | 是否为 WebSocket 连接 |
 
+请求体和响应体各记录前 64 KiB，没有记录的部分有标记：
+
+| 标记 | 含义 |
+|------|------|
+| 以 ` [truncated]` 结尾 | 超过 64 KiB，后面的内容没有记录 |
+| `[body skipped: {Content-Type}]` | 请求体不是文本类型 |
+| `[body skipped: Content-Encoding {编码}]` | 内容经过压缩，无法脱敏（自 v1.38.0 起） |
+| `[body skipped: turned off for this route]` | 该路由使用了 `SkipAuditBodyMiddleware`（自 v1.38.0 起） |
+| 以 ` [handler panicked]` 结尾 | 处理请求时发生 panic（自 v1.38.0 起） |
+
+自 v1.38.0 起，处理函数 panic 的请求也有审计记录。此时恢复中间件还没有写响应，状态码记为 `500`。
+
 ## WebSocket 支持
 
 中间件智能检测 WebSocket 升级请求：
@@ -133,27 +193,15 @@ func SomeHandler(c *gin.Context) {
 ```go
 // WebSocket 检测逻辑
 func isWebSocketUpgrade(c *gin.Context) bool {
-    return strings.ToLower(c.GetHeader("Connection")) == "upgrade" &&
+    return strings.Contains(strings.ToLower(c.GetHeader("Connection")), "upgrade") &&
         strings.ToLower(c.GetHeader("Upgrade")) == "websocket"
 }
 ```
 
-**WebSocket 特殊处理：**
-- 不读取请求体（避免干扰握手）
-- 不包装响应写入器
-- 响应体标记为 `[WebSocket Connection Established]`
-- 设置 `is_websocket` 字段为 `true`
+- 带有升级请求头时，`is_websocket` 字段为 `true`
+- 连接被接管（握手成功）后，响应体标记为 `[WebSocket Connection Established]`
 
-### 响应体缓冲
-
-```go
-type responseWriter struct {
-    gin.ResponseWriter
-    body *bytes.Buffer
-}
-```
-
-使用自定义响应写入器缓冲响应内容，实现对响应体的记录。
+自 v1.38.0 起，只带升级请求头、实际没有升级的请求与普通请求一样记录请求体和响应体，不再因为请求头而跳过。
 
 ## 配置要求
 
@@ -186,14 +234,14 @@ import (
 
 func main() {
     // 初始化设置
-    settings.InitSettings()
+    settings.Init("app.ini")
 
     r := gin.New()
 
     // 添加审计中间件
     r.Use(logger.AuditMiddleware(func(c *gin.Context, logMap map[string]string) {
         // 添加用户信息
-        if userID := c.GetHeader("Authorization"); userID != "" {
+        if userID := c.GetString("user_id"); userID != "" {
             logMap["user_id"] = userID
         }
 
@@ -231,7 +279,7 @@ func main() {
 ## 最佳实践
 
 1. **合理使用自定义处理器**：避免在处理器中执行耗时操作
-2. **敏感信息过滤**：在自定义处理器中过滤敏感信息
+2. **敏感信息过滤**：默认[脱敏](#脱敏)只认识凭证类字段，证件号、手机号等业务敏感信息请扩展规则或在自定义处理器中过滤
 3. **错误处理**：妥善处理网络和 SLS 服务异常
 4. **日志级别控制**：在生产环境中适当控制日志详细程度
 5. **监控告警**：对日志发送失败设置监控告警

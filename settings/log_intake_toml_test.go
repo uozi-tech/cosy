@@ -18,3 +18,13 @@ MaxSpoolBytes = 2048
 FlushTimeoutSeconds = 1
 `)
 }
+
+func TestLogFromTOMLAndEnv(t *testing.T) {
+	checkLogFileAndEnv(t, "app.toml", `[log]
+FileMode = "0640"
+ShowSQLValues = true
+
+[sls]
+FlushTimeoutSeconds = 7
+`)
+}

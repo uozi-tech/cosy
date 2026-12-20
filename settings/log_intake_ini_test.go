@@ -18,3 +18,13 @@ MaxSpoolBytes = 2048
 FlushTimeoutSeconds = 1
 `)
 }
+
+func TestLogFromIniAndEnv(t *testing.T) {
+	checkLogFileAndEnv(t, "app.ini", `[log]
+FileMode = 0640
+ShowSQLValues = true
+
+[sls]
+FlushTimeoutSeconds = 7
+`)
+}

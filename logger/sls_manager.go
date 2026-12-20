@@ -3,6 +3,7 @@ package logger
 import (
 	"fmt"
 	"log"
+	"strings"
 
 	"github.com/uozi-tech/cosy/settings"
 	"github.com/uozi-tech/cosy/sls"
@@ -45,24 +46,19 @@ func (m *SLSManager) createLogStore(projectName, logStoreName string) error {
 	return nil
 }
 
-// EnsureLogStoreIndex checks if index exists for LogStore, creates it if not, or updates it if the configuration differs
+// EnsureLogStoreIndex creates the index of a LogStore that has none, and adds
+// the fields cosy needs to an existing one. What the index already has is left
+// alone, because the project may have set it up for itself.
 func (m *SLSManager) EnsureLogStoreIndex(projectName, logStoreName string) error {
-	expectedIndex := m.indexForLogStore(logStoreName)
-
-	existingIndex, err := m.client.GetIndex(projectName, logStoreName)
-	if err != nil {
-		if slsErr, ok := err.(*sls.Error); ok && slsErr.Code == "IndexConfigNotExist" {
-			return m.createLogStoreIndex(projectName, logStoreName)
-		}
-		return fmt.Errorf("failed to check index existence: %w", err)
+	added, err := m.client.AddIndexKeys(projectName, logStoreName, m.indexForLogStore(logStoreName).Keys)
+	if slsErr, ok := err.(*sls.Error); ok && slsErr.Code == "IndexConfigNotExist" {
+		return m.createLogStoreIndex(projectName, logStoreName)
 	}
-
-	if m.needsIndexUpdate(existingIndex, expectedIndex) {
-		err = m.client.UpdateIndex(projectName, logStoreName, *expectedIndex)
-		if err != nil {
-			return fmt.Errorf("failed to update index for LogStore %s: %w", logStoreName, err)
-		}
-		log.Printf("Updated index for LogStore %s with new fields", logStoreName)
+	if err != nil {
+		return fmt.Errorf("failed to update index for LogStore %s: %w", logStoreName, err)
+	}
+	if len(added) > 0 {
+		log.Printf("Added index fields to LogStore %s: %s", logStoreName, strings.Join(added, ", "))
 	}
 	return nil
 }
@@ -72,62 +68,6 @@ func (m *SLSManager) indexForLogStore(logStoreName string) *sls.Index {
 		return m.createAPILogStoreIndex()
 	}
 	return m.createDefaultLogStoreIndex()
-}
-
-// needsIndexUpdate compares existing and expected index configurations
-func (m *SLSManager) needsIndexUpdate(existing *sls.Index, expected *sls.Index) bool {
-	if existing == nil || expected == nil {
-		return true
-	}
-	if len(existing.Keys) != len(expected.Keys) {
-		return true
-	}
-	for expectedKey, expectedConfig := range expected.Keys {
-		existingConfig, exists := existing.Keys[expectedKey]
-		if !exists {
-			return true
-		}
-		if !m.compareIndexKey(existingConfig, expectedConfig) {
-			return true
-		}
-	}
-	if existing.Line != nil && expected.Line != nil {
-		if !m.compareIndexLine(*existing.Line, *expected.Line) {
-			return true
-		}
-	} else if (existing.Line == nil) != (expected.Line == nil) {
-		return true
-	}
-	return false
-}
-
-func stringSetEqual(a, b []string) bool {
-	if len(a) != len(b) {
-		return false
-	}
-	set := make(map[string]struct{}, len(a))
-	for _, s := range a {
-		set[s] = struct{}{}
-	}
-	for _, s := range b {
-		if _, ok := set[s]; !ok {
-			return false
-		}
-	}
-	return true
-}
-
-func (m *SLSManager) compareIndexKey(existing, expected sls.IndexKey) bool {
-	return existing.Type == expected.Type &&
-		existing.CaseSensitive == expected.CaseSensitive &&
-		stringSetEqual(existing.Token, expected.Token)
-}
-
-func (m *SLSManager) compareIndexLine(existing, expected sls.IndexLine) bool {
-	return existing.CaseSensitive == expected.CaseSensitive &&
-		stringSetEqual(existing.Token, expected.Token) &&
-		stringSetEqual(existing.IncludeKeys, expected.IncludeKeys) &&
-		stringSetEqual(existing.ExcludeKeys, expected.ExcludeKeys)
 }
 
 func (m *SLSManager) createLogStoreIndex(projectName, logStoreName string) error {

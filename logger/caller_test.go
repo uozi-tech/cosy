@@ -96,9 +96,8 @@ func TestAuditMiddlewareWarningReportsMiddleware(t *testing.T) {
 	}
 	t.Cleanup(func() { settings.SLSSettings = previousSettings })
 
-	previousProducer := auditProducer
-	auditProducer = nil
-	t.Cleanup(func() { auditProducer = previousProducer })
+	previousProducer := auditProducer.Swap(nil)
+	t.Cleanup(func() { auditProducer.Store(previousProducer) })
 
 	router := gin.New()
 	router.Use(AuditMiddleware(func(*gin.Context, map[string]string) {}))

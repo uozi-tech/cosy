@@ -6,7 +6,7 @@
 
 - 🔍 **自动检查**：检查 LogStore 是否存在
 - 📦 **自动创建**：LogStore 不存在时自动创建
-- 🏷️ **索引管理**：自动创建和管理 LogStore 索引
+- 🏷️ **索引管理**：自动创建索引，为已有索引补上缺少的字段
 - ⚙️ **可配置**：支持自定义 LogStore 配置
 - 🔄 **幂等操作**：重复调用不会产生错误
 
@@ -95,14 +95,18 @@ Source = my-application
 
 当 LogStore 不存在时，系统会使用以下默认配置自动创建：
 
-- **TTL**: 30 天
+- **TTL**: 180 天
 - **Shard 数量**: 2 个
 - **自动分片**: 启用
 - **最大分片数**: 64 个
 
 ## 自动创建的索引配置
 
-系统会根据不同的 LogStore 用途创建专门优化的索引配置：
+系统会根据不同的 LogStore 用途创建专门优化的索引配置。
+
+自 v1.38.0 起，LogStore 已有索引时只补上缺少的字段索引，已有字段的配置、全文索引、`max_text_len`、日志聚类等设置都保持原样。v1.37 及更早版本在索引与下列配置不同时会整体覆盖，升级前被覆盖的自定义索引需要重新添加一次。
+
+如果删除了下列某个字段的索引，下次启动时会重新添加。
 
 ### API LogStore 索引字段
 
@@ -140,7 +144,7 @@ Source = my-application
 
 ## 权限要求
 
-确保您的 AccessKey 具有以下权限：
+启动时会检查 LogStore 和索引，权限不足会导致 SLS 初始化失败，此后日志只写入控制台和文件。确保您的 AccessKey 具有以下权限：
 
 ```json
 {
@@ -152,13 +156,31 @@ Source = my-application
                 "log:GetLogStore",
                 "log:CreateLogStore",
                 "log:GetIndex",
-                "log:CreateIndex"
+                "log:CreateIndex",
+                "log:UpdateIndex",
+                "log:PostLogStoreLogs",
+                "log:GetLogStoreLogs"
             ],
-            "Resource": "acs:log:*:*:project/{your-project-name}/logstore/*"
+            "Resource": [
+                "acs:log:*:*:project/{your-project-name}/logstore/{your-api-logstore-name}",
+                "acs:log:*:*:project/{your-project-name}/logstore/{your-default-logstore-name}"
+            ]
         }
     ]
 }
 ```
+
+| 权限 | 用途 |
+|------|------|
+| `log:GetLogStore`、`log:GetIndex` | 每次启动时检查 |
+| `log:CreateLogStore`、`log:CreateIndex` | LogStore 或索引不存在时创建；已提前创建好的可以去掉 |
+| `log:UpdateIndex` | 索引缺少字段时补上；升级 Cosy 后可能需要新字段，建议保留 |
+| `log:PostLogStoreLogs` | 写入日志 |
+| `log:GetLogStoreLogs` | 调试面板查询关联日志；不使用时可以去掉 |
+
+以上依据阿里云的[鉴权规则](https://help.aliyun.com/zh/sls/developer-reference/api-sls-2020-12-30-ram)整理，Cosy 的测试没有使用真实的 RAM 账号验证。
+
+Project 和 LogStore 的名称必须符合 SLS 的命名规则（小写字母、数字、短划线，LogStore 还可以用下划线，首尾为字母或数字），自 v1.38.0 起不符合的名称会直接报错，不再发出请求。
 
 ## 错误处理
 
@@ -174,7 +196,7 @@ Source = my-application
 1. **首次运行**: 首次运行时可能需要等待几秒钟让 LogStore 完全就绪
 2. **并发安全**: 支持多个实例同时运行
 3. **资源限制**: 每个项目最多可创建 200 个 LogStore
-4. **索引配置**: 索引创建后不可修改，请谨慎配置
+4. **索引配置**: 修改索引只对之后写入的日志生效，历史日志需要在 SLS 控制台重建索引
 
 ## 集成方式
 
@@ -195,20 +217,18 @@ if err != nil {
 与现有的 SLS Producer 结合使用：
 
 ```go
-// 创建上下文
-ctx, cancel := context.WithCancel(context.Background())
-defer cancel()
-
-// 启动 SLS（会自动初始化 LogStore）
-go logger.InitSLS(ctx)
-
-// 等待初始化完成
-time.Sleep(2 * time.Second)
-
-// 开始使用日志
+// 配置了 [sls] 时，Init 会检查 LogStore 和索引并启动运行日志的发送端
 logger.Init("release")
+defer logger.Sync()
+
+// 启动审计日志的发送端
+if err := logger.InitAuditSLSProducer(context.Background()); err != nil {
+    logger.Warnf("初始化审计日志失败: %v", err)
+}
 logger.Info("系统启动成功")
 ```
+
+使用 `cosy.Boot` 的项目不需要这些代码。
 
 ## 索引配置最佳实践
 
@@ -285,11 +305,7 @@ A: 因为它们服务于不同的目的：
 
 ### Q: 可以为同一个 LogStore 添加自定义索引字段吗？
 
-A: 索引一旦创建就不能修改。如果需要添加新字段，需要：
-1. 创建新的 LogStore
-2. 或删除现有索引后重新创建（会丢失历史数据的索引）
-
-建议在生产环境使用前充分测试索引配置。
+A: 可以。在 SLS 控制台中添加即可，自 v1.38.0 起 Cosy 启动时不会改动它们。v1.37 及更早版本会在启动时覆盖。
 
 ## 示例代码
 
