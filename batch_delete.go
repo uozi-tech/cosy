@@ -3,6 +3,7 @@ package cosy
 import (
 	"net/http"
 
+	"github.com/gin-gonic/gin"
 	"github.com/spf13/cast"
 	"github.com/uozi-tech/cosy/model"
 )
@@ -21,6 +22,11 @@ func (c *Ctx[T]) BatchDestroy() {
 		SetPrepare(func(ctx *Ctx[T]) {
 			var batchDeleteData batchDeleteStruct[T]
 			if !BindAndValid(c.Context, &batchDeleteData) {
+				c.Abort()
+				return
+			}
+			if len(batchDeleteData.IDs) > maxBatchIDs {
+				c.JSON(http.StatusNotAcceptable, NewValidateError(gin.H{"ids": batchIDsTooMany}))
 				c.Abort()
 				return
 			}
@@ -56,6 +62,11 @@ func (c *Ctx[T]) BatchRecover() {
 		SetPrepare(func(ctx *Ctx[T]) {
 			var batchDeleteData batchDeleteStruct[T]
 			if !BindAndValid(c.Context, &batchDeleteData) {
+				c.Abort()
+				return
+			}
+			if len(batchDeleteData.IDs) > maxBatchIDs {
+				c.JSON(http.StatusNotAcceptable, NewValidateError(gin.H{"ids": batchIDsTooMany}))
 				c.Abort()
 				return
 			}

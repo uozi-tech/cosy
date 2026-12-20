@@ -94,6 +94,9 @@ func (plan *decodePlan) decode(input any, dst unsafe.Pointer, path string) error
 		address := field.address(dst, &cloned)
 		if err := field.decode(address, inputs[i].value, joinPath(path, field.name)); err != nil {
 			decodeErrors = appendDecodeErrors(decodeErrors, err)
+			if len(decodeErrors) == maxDecodeErrors {
+				break
+			}
 		}
 	}
 	return combineErrors(decodeErrors)
@@ -319,12 +322,24 @@ func namedExpectedMap(path string, input any) error {
 	return fmt.Errorf("'%s' expected a map, got '%s'", path, value.Kind())
 }
 
+// A decode reports a limited number of errors of limited length, and stops when
+// it has them: the input decides how many there are, and they end up in logs
+// and responses.
+const (
+	maxDecodeErrors      = 20
+	maxDecodeErrorLength = 256
+)
+
 func appendDecodeErrors(target []string, err error) []string {
 	var aggregate *decodeError
 	if errors.As(err, &aggregate) {
-		return append(target, aggregate.errors...)
+		return append(target, aggregate.errors[:min(len(aggregate.errors), maxDecodeErrors-len(target))]...)
 	}
-	return append(target, err.Error())
+	message := err.Error()
+	if len(message) > maxDecodeErrorLength {
+		message = strings.ToValidUTF8(message[:maxDecodeErrorLength], "") + "..."
+	}
+	return append(target, message)
 }
 
 func combineErrors(items []string) error {

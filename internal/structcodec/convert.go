@@ -433,6 +433,9 @@ func decodeSliceValue(raw any, input, target reflect.Value, path string) error {
 	for i := 0; i < input.Len(); i++ {
 		if err := decodeReflect(input.Index(i).Interface(), result.Index(i), indexPath(path, i)); err != nil {
 			decodeErrors = appendDecodeErrors(decodeErrors, err)
+			if len(decodeErrors) == maxDecodeErrors {
+				break
+			}
 		}
 	}
 	target.Set(result)
@@ -454,6 +457,9 @@ func decodeArrayValue(raw any, input, target reflect.Value, path string) error {
 	for i := 0; i < input.Len(); i++ {
 		if err := decodeReflect(input.Index(i).Interface(), target.Index(i), indexPath(path, i)); err != nil {
 			decodeErrors = appendDecodeErrors(decodeErrors, err)
+			if len(decodeErrors) == maxDecodeErrors {
+				break
+			}
 		}
 	}
 	return combineErrors(decodeErrors)
@@ -513,7 +519,7 @@ func decodeMapValue(raw any, input, target reflect.Value, path string) error {
 
 	var decodeErrors []string
 	iterator := input.MapRange()
-	for iterator.Next() {
+	for len(decodeErrors) < maxDecodeErrors && iterator.Next() {
 		key := reflect.New(target.Type().Key()).Elem()
 		value := reflect.New(target.Type().Elem()).Elem()
 		itemPath := keyPath(path, iterator.Key())

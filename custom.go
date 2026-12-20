@@ -12,6 +12,7 @@ func (c *Ctx[T]) Custom(fx func(ctx *Ctx[T])) {
 			errs := c.validate()
 			if len(errs) > 0 {
 				c.JSON(http.StatusNotAcceptable, NewValidateError(errs))
+				c.Abort()
 				return
 			}
 		}).

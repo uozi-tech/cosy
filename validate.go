@@ -2,6 +2,7 @@ package cosy
 
 import (
 	"errors"
+	"fmt"
 	"net/http"
 	"reflect"
 	"strconv"
@@ -108,6 +109,8 @@ func (c *Ctx[T]) validate() (errs gin.H) {
 	if c.Payload == nil {
 		c.Payload = make(gin.H)
 	}
+	// Only keys with a rule may leave this function (I1), whichever way it returns.
+	defer dropKeysWithoutRule(c.Payload, c.rules)
 
 	// Trim before the rules run, so required rejects a blank value and
 	// db_unique compares the value that is about to be stored.
@@ -143,15 +146,47 @@ func (c *Ctx[T]) validate() (errs gin.H) {
 		}
 	}
 
-	// Make sure that the key in c.Payload is also the key of rules (I1):
-	// drop everything else in place rather than rebuilding the map.
-	for k := range c.Payload {
-		if _, ok := c.rules[k]; !ok {
-			delete(c.Payload, k)
+	return
+}
+
+// dropKeysWithoutRule removes the keys in place rather than rebuilding the map.
+func dropKeysWithoutRule(payload, rules map[string]any) {
+	for k := range payload {
+		if _, ok := rules[k]; !ok {
+			delete(payload, k)
 		}
 	}
+}
 
-	return
+// maxBatchIDs is the number of parameters PostgreSQL and MySQL accept in one
+// statement; a batch with more ids cannot be executed anyway.
+const maxBatchIDs = 65535
+
+// batchIDsTooMany is reported as the rule that was violated, like the rules
+// of other fields.
+var batchIDsTooMany = fmt.Sprintf("max=%d", maxBatchIDs)
+
+// checkBatchIDs returns the rule the ids of a batch update violate, or "". They
+// are strings or numbers, in an array or a single one.
+func checkBatchIDs(ids any) string {
+	switch ids := ids.(type) {
+	case nil, string, float64:
+		return ""
+	case []any:
+		if len(ids) > maxBatchIDs {
+			return batchIDsTooMany
+		}
+		for _, id := range ids {
+			switch id.(type) {
+			case string, float64:
+			default:
+				return "invalid"
+			}
+		}
+		return ""
+	default:
+		return "invalid"
+	}
 }
 
 func validateBatchUpdate[T any](c *Ctx[T]) (errs gin.H) {
@@ -170,6 +205,9 @@ func validateBatchUpdate[T any](c *Ctx[T]) (errs gin.H) {
 	if _, ok := c.Payload["ids"]; !ok {
 		errs = gin.H{"ids": "required"}
 		return
+	}
+	if rule := checkBatchIDs(c.Payload["ids"]); rule != "" {
+		return gin.H{"ids": rule}
 	}
 
 	data, ok := c.Payload["data"].(map[string]any)
@@ -191,11 +229,7 @@ func validateBatchUpdate[T any](c *Ctx[T]) (errs gin.H) {
 	}
 
 	// Make sure that the key in data is also the key of rules (I1)
-	for k := range data {
-		if _, ok := c.rules[k]; !ok {
-			delete(data, k)
-		}
-	}
+	dropKeysWithoutRule(data, c.rules)
 	c.Payload["data"] = data
 
 	return
