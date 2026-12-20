@@ -338,6 +338,60 @@ func TestWebSocket_BroadcastsWhileDataChanges(t *testing.T) {
 	assert.Equal(t, map[any]int{"active": requests, "Completed": requests}, statuses)
 }
 
+// unencodable makes whoever encodes it panic.
+type unencodable struct{}
+
+func (unencodable) MarshalJSON() ([]byte, error) { panic("unencodable") }
+
+// A panic in one of these goroutines would end the whole process.
+func TestWebSocket_SurvivesAPanic(t *testing.T) {
+	closed := func(t *testing.T, conn *websocket.Conn) {
+		t.Helper()
+		ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+		defer cancel()
+		_, _, err := conn.Read(ctx)
+		assert.Error(t, err)
+		assert.NoError(t, ctx.Err(), "the connection must be closed")
+	}
+
+	t.Run("read loop", func(t *testing.T) {
+		hub, server := startDebugServer(t)
+		conn := dialDebug(t, server)
+		waitHandled(t, conn)
+		hub.statsMutex.Lock()
+		hub.stats = nil
+		hub.statsMutex.Unlock()
+
+		send(t, conn, "get_stats", nil)
+		closed(t, conn)
+		assert.Empty(t, hub.GetWSConnections())
+	})
+
+	t.Run("write loop", func(t *testing.T) {
+		hub, server := startDebugServer(t)
+		conn := dialDebug(t, server)
+		waitHandled(t, conn)
+
+		hub.GetWSConnections()[0].sendMessage(WSMessage{Type: "broken", Data: unencodable{}})
+		closed(t, conn)
+		assert.Empty(t, hub.GetWSConnections())
+	})
+
+	t.Run("broadcast", func(t *testing.T) {
+		hub, server := startDebugServer(t)
+		conn := dialDebug(t, server)
+		waitHandled(t, conn)
+
+		assert.NotPanics(t, func() {
+			hub.broadcast("broken", unencodable{}, func(*WSFilter) bool { return true })
+		})
+		waitHandled(t, conn)
+
+		hub.stats = nil
+		assert.NotPanics(t, hub.broadcastStats)
+	})
+}
+
 func TestMatchesFilters(t *testing.T) {
 	hub := &MonitorHub{}
 	request := &RequestTrace{ReqMethod: "GET", RespStatusCode: "404", UserID: "7", Duration: 50}

@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"log"
+	"runtime/debug"
 	"slices"
 	"strconv"
 	"sync"
@@ -119,9 +120,18 @@ func newWSConnection(conn *websocket.Conn, userAgent, clientIP string) *WSConnec
 	}
 }
 
+// logPanic is deferred by everything that runs in a goroutine of the monitor,
+// where a panic would end the application it observes.
+func logPanic(where string) {
+	if r := recover(); r != nil {
+		log.Printf("Panic in the WebSocket %s: %v\n%s", where, r, debug.Stack())
+	}
+}
+
 // readLoop handles client messages. It also has to run for pings to be answered.
 func (ws *WSConnection) readLoop() {
 	defer ws.close()
+	defer logPanic("read loop")
 
 	for {
 		_, message, err := ws.Conn.Read(context.Background())
@@ -147,6 +157,7 @@ func (ws *WSConnection) readLoop() {
 // writeLoop sends the queued messages
 func (ws *WSConnection) writeLoop() {
 	defer ws.close()
+	defer logPanic("write loop")
 
 	for {
 		select {
@@ -170,6 +181,7 @@ func (ws *WSConnection) write(message WSMessage) error {
 // pingLoop closes the connection once the client stops answering
 func (ws *WSConnection) pingLoop(interval, timeout time.Duration) {
 	defer ws.close()
+	defer logPanic("ping loop")
 
 	ticker := time.NewTicker(interval)
 	defer ticker.Stop()
@@ -292,6 +304,8 @@ func (mh *MonitorHub) startRealtimeService() {
 
 // broadcast sends data to the connections whose filters want it
 func (mh *MonitorHub) broadcast(messageType string, data any, wants func(filter *WSFilter) bool) {
+	defer logPanic("broadcast")
+
 	var message *WSMessage
 
 	mh.wsConnections.Range(func(_, value any) bool {
@@ -324,6 +338,8 @@ func (mh *MonitorHub) broadcast(messageType string, data any, wants func(filter 
 
 // broadcastStats broadcasts statistics information
 func (mh *MonitorHub) broadcastStats() {
+	defer logPanic("broadcast")
+
 	mh.broadcast("stats_update", mh.GetCurrentStats(), func(filter *WSFilter) bool {
 		return filter.SubscribeStats
 	})
