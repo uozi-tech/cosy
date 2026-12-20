@@ -87,7 +87,7 @@ func Save() (err error) {
 	for name, ptr := range sections.AllFromFront() {
 		if snapshot, ok := envSnapshots[ptr]; ok {
 			value, _ := values.Get(name)
-			snapshot.file = reflect.ValueOf(value).Elem()
+			snapshot.saved(reflect.ValueOf(value).Elem())
 		}
 	}
 	return
