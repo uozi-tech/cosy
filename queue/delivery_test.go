@@ -241,9 +241,10 @@ func TestSubscribeCancelKeepsTasks(t *testing.T) {
 			require.NoError(t, err)
 			require.Eventually(t, func() bool { return q.Len() == 2 }, 3*time.Second, 5*time.Millisecond)
 			cancel()
+			// Reading earlier might still receive the task, which is fine too
+			require.Eventually(t, func() bool { return q.Len() == 3 }, 3*time.Second, 5*time.Millisecond)
 			waitClosed(t, tasks)
 
-			require.Equal(t, int64(3), q.Len())
 			for want := range 3 {
 				var got int
 				require.NoError(t, q.Consume(&got))
