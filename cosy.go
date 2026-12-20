@@ -61,6 +61,8 @@ type Ctx[T any] struct {
 	abort                    bool
 	skipAssociationsOnCreate bool
 	permanentlyDelete        bool
+	allowPermanentDelete     bool
+	allowTrash               bool
 }
 
 func Core[T any](c *gin.Context) *Ctx[T] {
@@ -237,5 +239,21 @@ func (c *Ctx[T]) WithTransaction() *Ctx[T] {
 	c.useTransaction = true
 	c.transaction = c.Tx.Begin()
 	c.Tx = c.transaction
+	return c
+}
+
+// AllowPermanentDelete lets the client delete a record for good with
+// ?permanent=true, also one that is in the trash. Without it Destroy and
+// BatchDestroy ignore the parameter. Call it before Destroy, in a hook it is too
+// late.
+func (c *Ctx[T]) AllowPermanentDelete() *Ctx[T] {
+	c.allowPermanentDelete = true
+	return c
+}
+
+// AllowTrash lets the client list the deleted records with ?trash=true. Without
+// it PagingList and List ignore the parameter.
+func (c *Ctx[T]) AllowTrash() *Ctx[T] {
+	c.allowTrash = true
 	return c
 }

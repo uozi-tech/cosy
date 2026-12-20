@@ -76,7 +76,7 @@ func (c *Ctx[T]) result() *gorm.DB {
 	var dbModel T
 	result := model.UseDB(c.Context)
 
-	if cast.ToBool(c.Query("trash")) {
+	if c.allowTrash && cast.ToBool(c.Query("trash")) {
 		// clause.CurrentTable resolves to the statement's table when the SQL is built (the model's table, or the
 		// table / alias given to SetTable) and is quoted by the dialect, so prefixed table names and reserved
 		// words work on every database.

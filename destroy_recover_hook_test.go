@@ -50,10 +50,10 @@ func TestDestroyRecoverExecutedHookAndTrashList(t *testing.T) {
 				}).Recover()
 			})
 			g.GET("/trash_items", func(c *gin.Context) {
-				Core[TrashItem](c).PagingList()
+				Core[TrashItem](c).AllowTrash().PagingList()
 			})
 			g.GET("/reserved_items", func(c *gin.Context) {
-				Core[TrashItem](c).SetTable(reservedTable).PagingList()
+				Core[TrashItem](c).SetTable(reservedTable).AllowTrash().PagingList()
 			})
 
 			item := &TrashItem{Name: "kept"}

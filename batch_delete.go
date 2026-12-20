@@ -5,7 +5,6 @@ import (
 
 	"github.com/gin-gonic/gin"
 	"github.com/samber/lo"
-	"github.com/spf13/cast"
 	"github.com/uozi-tech/cosy/model"
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
@@ -50,7 +49,7 @@ func (c *Ctx[T]) BatchDestroy() {
 			if !ok {
 				return
 			}
-			if c.permanentlyDelete || cast.ToBool(c.Query("permanent")) {
+			if c.deletesPermanently() {
 				ctx.Tx = ctx.Tx.Unscoped()
 			}
 			// The delete must not change ctx.Tx itself, executed hooks go on using it.

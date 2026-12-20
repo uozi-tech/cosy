@@ -22,7 +22,7 @@ func (c *Ctx[T]) Destroy() {
 			if !c.loadParamID() {
 				return
 			}
-			if c.permanentlyDelete || cast.ToBool(c.Query("permanent")) {
+			if c.deletesPermanently() {
 				c.Tx = c.Tx.Unscoped()
 			}
 			// Hooks decide by the record, so they get it before the scopes they
@@ -92,6 +92,12 @@ func (c *Ctx[T]) Recover() {
 			ctx.JSON(http.StatusNoContent, nil)
 		}).
 		DestroyOrRecover()
+}
+
+// deletesPermanently reports whether the delete bypasses the trash, because the
+// handler says so or because it lets the client choose.
+func (c *Ctx[T]) deletesPermanently() bool {
+	return c.permanentlyDelete || c.allowPermanentDelete && cast.ToBool(c.Query("permanent"))
 }
 
 // matchesID is the condition for the record of c.ID. The value is always bound:
