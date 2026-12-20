@@ -2,7 +2,11 @@ package redis
 
 import (
 	"context"
+	"crypto/tls"
+	"crypto/x509"
 	"errors"
+	"fmt"
+	"os"
 	"strings"
 	"time"
 
@@ -20,13 +24,13 @@ const scanCount = 1000
 
 // Init initializes the Redis client
 func Init() {
-	rdb = redis.NewClient(&redis.Options{
-		Addr:     settings.RedisSettings.Addr,
-		Password: settings.RedisSettings.Password,
-		DB:       settings.RedisSettings.DB,
-	})
+	opt, err := options()
+	if err != nil {
+		logger.Fatal(err)
+	}
+	rdb = redis.NewClient(opt)
 
-	err := Set("Hello", "Cosy", 10*time.Second)
+	err = Set("Hello", "Cosy", 10*time.Second)
 	if err != nil {
 		logger.Fatal(err)
 	}
@@ -34,6 +38,36 @@ func Init() {
 	if err != nil {
 		logger.Fatal(err)
 	}
+}
+
+// options translates the settings for go-redis
+func options() (*redis.Options, error) {
+	s := settings.RedisSettings
+	opt := &redis.Options{
+		Addr:         s.Addr,
+		Username:     s.Username,
+		Password:     s.Password,
+		DB:           s.DB,
+		DialTimeout:  time.Duration(max(s.DialTimeoutSeconds, 0)) * time.Second,
+		ReadTimeout:  time.Duration(max(s.ReadTimeoutSeconds, 0)) * time.Second,
+		WriteTimeout: time.Duration(max(s.WriteTimeoutSeconds, 0)) * time.Second,
+	}
+	if !s.EnableTLS {
+		return opt, nil
+	}
+
+	opt.TLSConfig = &tls.Config{ServerName: s.TLSServerName}
+	if s.TLSRootCert != "" {
+		pem, err := os.ReadFile(s.TLSRootCert)
+		if err != nil {
+			return nil, fmt.Errorf("redis: read TLSRootCert: %w", err)
+		}
+		opt.TLSConfig.RootCAs = x509.NewCertPool()
+		if !opt.TLSConfig.RootCAs.AppendCertsFromPEM(pem) {
+			return nil, fmt.Errorf("redis: no certificate found in TLSRootCert %s", s.TLSRootCert)
+		}
+	}
+	return opt, nil
 }
 
 // GetClient returns the Redis client
