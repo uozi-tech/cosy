@@ -63,11 +63,11 @@ func (c *Ctx[T]) Get() {
 }
 
 // scanOneRecord limits the query of a scan function to the record of c.ID, which
-// must not be deleted. Without an id, on a route that has no :id, the function
-// selects on its own.
+// must not be deleted. On a route that has no :id, and no hook that sets c.ID, the
+// function selects on its own.
 func (c *Ctx[T]) scanOneRecord(db *gorm.DB) *gorm.DB {
 	var none model.IDType
-	if c.ID == none {
+	if c.ID == none && c.Param("id") == "" {
 		return db
 	}
 	// As a scope it runs after the function, which may ask for Unscoped. Giving

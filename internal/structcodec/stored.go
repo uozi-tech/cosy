@@ -1,6 +1,7 @@
 package structcodec
 
 import (
+	"database/sql/driver"
 	"math"
 	"reflect"
 	"strings"
@@ -73,6 +74,8 @@ func Convert(typ reflect.Type, input any) (any, error) {
 	return value.Interface(), nil
 }
 
+var valuerType = reflect.TypeFor[driver.Valuer]()
+
 // Length stands for a list or map of that many elements.
 type Length int
 
@@ -120,7 +123,7 @@ func Stored(typ reflect.Type, input any) (value any, ok bool) {
 	}
 
 	if kind == reflect.Interface ||
-		kind == reflect.Struct && typ != decimalType && typ != nullStringType && registeredConverter(typ) == nil {
+		kind == reflect.Struct && typ != decimalType && !typ.Implements(valuerType) && registeredConverter(typ) == nil {
 		return nil, false
 	}
 	converted, err := Convert(typ, input)
@@ -167,6 +170,12 @@ func comparableValue(value reflect.Value) (any, bool) {
 			return value.Interface(), true
 		case nullStringType:
 			return value.Interface().(null.String).String, true
+		}
+		// A column of one value, such as sql.NullInt64, sent as the object it is
+		if valuer, ok := value.Interface().(driver.Valuer); ok {
+			if column, err := valuer.Value(); err == nil && column != nil {
+				return comparableValue(reflect.ValueOf(column))
+			}
 		}
 	}
 	return nil, false

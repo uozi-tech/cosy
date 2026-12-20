@@ -56,8 +56,9 @@ func TestGetWithScanReadsTheRecordOfThePath(t *testing.T) {
 			"scan of trash": {func(core *tenantCore) { core.SetTable(table).SetScan(scan).Get() }, trashed, http.StatusOK, []string{}},
 			"scan of trash on purpose": {func(core *tenantCore) { core.SetTable(table).SetScan(withTrash).Get() }, trashed,
 				http.StatusOK, []string{"trashed"}},
-			"first":          {func(core *tenantCore) { core.SetTable(table).SetScan(find).Get() }, id, http.StatusOK, []string{"wanted"}},
-			"first of trash": {func(core *tenantCore) { core.SetTable(table).SetScan(find).Get() }, trashed, http.StatusNotFound, nil},
+			"scan of the id zero": {func(core *tenantCore) { core.SetTable(table).SetScan(scan).Get() }, "0", http.StatusOK, []string{}},
+			"first":               {func(core *tenantCore) { core.SetTable(table).SetScan(find).Get() }, id, http.StatusOK, []string{"wanted"}},
+			"first of trash":      {func(core *tenantCore) { core.SetTable(table).SetScan(find).Get() }, trashed, http.StatusNotFound, nil},
 		} {
 			items.Run(name, func(t *testing.T) {
 				items.handle = tt.handle

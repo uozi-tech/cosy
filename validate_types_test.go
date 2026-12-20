@@ -1,6 +1,7 @@
 package cosy
 
 import (
+	"database/sql"
 	"net/http"
 	"testing"
 
@@ -188,5 +189,31 @@ func TestValidateJudgesTheSentValueOfAnUnknownType(t *testing.T) {
 			errs := typedErrors(t, gin.H{tt.field: tt.rule}, `{"`+tt.field+`":`+tt.value+`}`)
 			assert.Equal(t, tt.valid, len(errs) == 0, "%v", errs)
 		})
+	}
+}
+
+// Types like sql.NullInt64 are sent as an object. A size rule has to look at the
+// value in it and not at the number of its keys.
+func TestValidateJudgesTheValueInAValuer(t *testing.T) {
+	type model struct {
+		Text   sql.NullString `json:"text"`
+		Number sql.NullInt64  `json:"number"`
+		Amount null.Int       `json:"amount"`
+	}
+	for body, valid := range map[string]bool{
+		`{"text":{"String":"abcd","Valid":true}}`:         true,
+		`{"text":{"String":"a","Valid":true,"x":1}}`:      false,
+		`{"text":{"String":"abcdef","Valid":true,"x":1}}`: false,
+		`{"number":{"Int64":10,"Valid":true}}`:            true,
+		`{"number":{"Int64":99,"Valid":true}}`:            false,
+		`{"amount":{"Int64":10,"Valid":true}}`:            true,
+		`{"amount":{"Int64":99,"Valid":true}}`:            false,
+		`{}`:                                              true,
+	} {
+		context, _ := newJSONTestContext(t, http.MethodPost, "/models", body)
+		errs := Core[model](context).SetValidRules(gin.H{
+			"text": "omitempty,min=3,max=5", "number": "omitempty,max=10", "amount": "omitempty,max=10",
+		}).validate()
+		assert.Equal(t, valid, len(errs) == 0, "%s: %v", body, errs)
 	}
 }
