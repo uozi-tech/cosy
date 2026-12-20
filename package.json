@@ -2,6 +2,8 @@
   "private": true,
   "packageManager": "bun@1.5.0",
   "devDependencies": {
+    "bootstrap": "5.3.9",
+    "bootstrap-icons": "1.13.2",
     "esbuild": "^0.28.2",
     "vite": "^8.4.4",
     "vitepress": "^1.6.4",
@@ -9,6 +11,7 @@
     "vue": "^3.5.48"
   },
   "scripts": {
+    "debug:assets": "cp node_modules/bootstrap/dist/css/bootstrap.min.css debug/app/css/ && cp node_modules/bootstrap/dist/js/bootstrap.bundle.min.js debug/app/js/ && cp node_modules/bootstrap-icons/font/fonts/* debug/app/fonts/ && sed 's|\"fonts/|\"../fonts/|g' node_modules/bootstrap-icons/font/bootstrap-icons.min.css > debug/app/css/bootstrap-icons.min.css",
     "docs:sync": "mkdir -p docs/public/debug-app && cp -r debug/app/css debug/app/js debug/app/fonts debug/app/assets docs/public/debug-app/",
     "docs:dev": "vitepress dev docs",
     "docs:build": "bun run docs:sync && vitepress build docs",

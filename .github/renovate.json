@@ -30,6 +30,15 @@
       "schedule": [
         "after 2am and before 3am"
       ]
+    },
+    {
+      "description": "The files are copied into debug/app: run `bun run debug:assets` on the branch",
+      "matchPackageNames": [
+        "bootstrap",
+        "bootstrap-icons"
+      ],
+      "groupName": "debug panel assets",
+      "automerge": false
     }
   ]
 }

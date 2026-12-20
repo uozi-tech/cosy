@@ -51,6 +51,9 @@ jobs:
       - name: Install Dependencies
         run: bun install --frozen-lockfile
 
+      - name: Check that the debug panel has the Bootstrap files of package.json
+        run: bun run debug:assets && git diff --exit-code debug/app
+
       - name: Build Documentation
         run: bun run docs:build
 
