@@ -4,6 +4,8 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"maps"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -87,20 +89,55 @@ func (q *Queue[T]) putBack(dataStr string) error {
 	return redis.LPush(q.listName, dataStr)
 }
 
+// A message that could not be decoded carries its state behind the JSON, as
+// white space, so consumers of any version read it like the original: a space
+// for each attempt, then the time of the next one in binary, as Unix
+// milliseconds, with a tab for 0 and a line feed for 1.
+const stateChars = " \t\n"
+
+var (
+	encodeTime = strings.NewReplacer("0", "\t", "1", "\n")
+	decodeTime = strings.NewReplacer("\t", "0", "\n", "1")
+)
+
+// parseState splits a message into the JSON, the number of failed attempts and
+// how long to wait before the next one, 0 if it is due.
+func parseState(dataStr string) (payload string, attempts int, wait time.Duration) {
+	payload = strings.TrimRight(dataStr, stateChars)
+	state := dataStr[len(payload):]
+	attempts = strings.Count(state, " ")
+
+	next, err := strconv.ParseInt(decodeTime.Replace(strings.TrimLeft(state, " ")), 2, 64)
+	if err != nil {
+		return payload, attempts, 0
+	}
+	// More than the longest backoff means that the clocks differ
+	wait = time.Until(time.UnixMilli(next))
+	if wait < 0 || wait > backoff(MaxAttempts-1) {
+		wait = 0
+	}
+	return payload, attempts, wait
+}
+
+// backoff returns how long to wait after the given number of failed attempts
+func backoff(attempts int) time.Duration {
+	return retryBackoff << (attempts - 1)
+}
+
 // reject handles a message that could not be decoded. It goes to the end of the
 // queue, as another consumer may be able to decode it, and after MaxAttempts to
-// the dead letters. The result is the number of attempts made so far.
-//
-// They are counted by the spaces behind the JSON. This way the count travels
-// with the message, and consumers of any version read it like the original.
-func (q *Queue[T]) reject(dataStr string, cause error) (attempts int, err error) {
-	payload := strings.TrimRight(dataStr, " ")
-	attempts = len(dataStr) - len(payload) + 1
-	if attempts < MaxAttempts {
-		return attempts, q.enqueue(dataStr + " ")
+// the dead letters. The result is the message in the queue, empty if it is not
+// there anymore.
+func (q *Queue[T]) reject(dataStr string, cause error) (requeued string, err error) {
+	payload, attempts, _ := parseState(dataStr)
+	attempts++
+	if attempts >= MaxAttempts {
+		logger.Errorf("queue %s: message moved to the dead letters after %d attempts: %v", q.listName, attempts, cause)
+		return "", redis.RPush(q.deadListName(), payload)
 	}
-	logger.Errorf("queue %s: message moved to the dead letters after %d attempts: %v", q.listName, attempts, cause)
-	return attempts, redis.RPush(q.deadListName(), payload)
+	next := time.Now().Add(backoff(attempts)).UnixMilli()
+	requeued = payload + strings.Repeat(" ", attempts) + encodeTime.Replace(strconv.FormatInt(next, 2))
+	return requeued, q.enqueue(requeued)
 }
 
 func (q *Queue[T]) deadListName() string {
@@ -187,11 +224,11 @@ func (q *Queue[T]) Consume(data *T) error {
 
 	err = json.Unmarshal([]byte(dataStr), data)
 	if err != nil {
-		attempts, rejectErr := q.reject(dataStr, err)
+		requeued, rejectErr := q.reject(dataStr, err)
 		if rejectErr != nil {
 			return errors.Join(err, rejectErr)
 		}
-		if attempts < MaxAttempts {
+		if requeued != "" {
 			_ = q.notify()
 		}
 		return err
@@ -259,10 +296,11 @@ func (q *Queue[T]) Subscribe(ctx context.Context) (<-chan T, error) {
 		}()
 
 		notifications := pubsub.Channel()
+		failed := make(map[string]struct{})
 		for {
 			// Set while there are tasks left that this consumer cannot decode
 			var retry <-chan time.Time
-			if delay := q.deliver(ctx, taskChan); delay > 0 {
+			if delay := q.deliver(ctx, taskChan, failed); delay > 0 {
 				retry = time.After(delay)
 			}
 
@@ -289,8 +327,17 @@ func (q *Queue[T]) Subscribe(ctx context.Context) (<-chan T, error) {
 
 // deliver sends the queued tasks to taskChan until the queue is empty, or holds
 // nothing but tasks that cannot be decoded. It returns how long to wait before
-// trying those again, 0 if there are none.
-func (q *Queue[T]) deliver(ctx context.Context, taskChan chan<- T) (delay time.Duration) {
+// trying the next one of those again, 0 if there are none.
+//
+// failed holds the messages this consumer could not decode. It leaves them in
+// the queue until their backoff is over, however often they come up.
+func (q *Queue[T]) deliver(ctx context.Context, taskChan chan<- T, failed map[string]struct{}) (delay time.Duration) {
+	// Other consumers may have taken those that are due
+	maps.DeleteFunc(failed, func(dataStr string, _ struct{}) bool {
+		_, _, wait := parseState(dataStr)
+		return wait == 0
+	})
+
 	var rejected int64 // they are at the end of the queue
 	for ctx.Err() == nil {
 		length, err := redis.LLen(q.listName)
@@ -317,13 +364,31 @@ func (q *Queue[T]) deliver(ctx context.Context, taskChan chan<- T) (delay time.D
 		}
 
 		var task T
-		if err = json.Unmarshal([]byte(dataStr), &task); err != nil {
-			attempts, err := q.reject(dataStr, err)
+		_, _, wait := parseState(dataStr)
+		_, known := failed[dataStr]
+		skip := known && wait > 0
+		if !skip {
+			err = json.Unmarshal([]byte(dataStr), &task)
+		}
+		if skip || err != nil {
+			requeued := dataStr
+			if wait > 0 {
+				// Only an attempt that is due counts, or many consumers
+				// would use them up at once
+				err = q.enqueue(dataStr)
+			} else {
+				requeued, err = q.reject(dataStr, err)
+			}
 			if err != nil {
 				logger.Errorf("queue %s: lost a message that cannot be decoded: %v", q.listName, err)
-			} else if attempts < MaxAttempts {
+			} else if requeued != "" {
+				failed[requeued] = struct{}{}
 				rejected++
-				delay = max(delay, retryBackoff<<(attempts-1))
+				_, _, wait = parseState(requeued)
+				wait = max(wait, time.Millisecond)
+				if delay == 0 || wait < delay {
+					delay = wait
+				}
 			}
 			continue
 		}
