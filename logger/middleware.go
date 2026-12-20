@@ -11,9 +11,9 @@ import (
 	"strings"
 	"sync/atomic"
 	"time"
+	"uuid"
 
 	"github.com/gin-gonic/gin"
-	"github.com/google/uuid"
 	"github.com/spf13/cast"
 	"github.com/uozi-tech/cosy/settings"
 	"github.com/uozi-tech/cosy/sls"

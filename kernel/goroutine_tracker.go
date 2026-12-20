@@ -8,8 +8,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"uuid"
 
-	"github.com/google/uuid"
 	"github.com/uozi-tech/cosy/logger"
 )
 

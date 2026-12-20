@@ -4,9 +4,9 @@ import (
 	"context"
 	"fmt"
 	"sync"
+	"uuid"
 
 	"github.com/gin-gonic/gin"
-	"github.com/google/uuid"
 	mysql "github.com/uozi-tech/cosy-driver-mysql"
 	postgres "github.com/uozi-tech/cosy-driver-postgres"
 	sqlite "github.com/uozi-tech/cosy-driver-sqlite"
@@ -36,7 +36,7 @@ type Instance struct {
 
 func NewInstance(configPath, databaseType string) *Instance {
 	return &Instance{
-		scope:        uuid.NewString(),
+		scope:        uuid.New().String(),
 		confPath:     configPath,
 		databaseType: databaseType,
 		client:       newClient(),

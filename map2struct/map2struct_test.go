@@ -8,7 +8,7 @@ import (
 	"time"
 
 	"github.com/guregu/null/v6"
-	"github.com/jackc/pgtype"
+	"github.com/jackc/pgx/v5/pgtype"
 	"github.com/shopspring/decimal"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -266,10 +266,10 @@ func TestWeakDecodeSpecialTypes(t *testing.T) {
 	assert.Equal(t, "1234567890.123456789", got.DecimalStr.String())
 	assert.True(t, got.EmptyDec.IsZero())
 	assert.Equal(t, null.StringFrom("hello"), got.Nullable)
-	assert.Equal(t, pgtype.Present, got.Date.Status)
+	assert.True(t, got.Date.Valid)
 	assert.Equal(t, time.Date(2024, 2, 3, 0, 0, 0, 0, time.UTC), got.Date.Time)
 	require.NotNil(t, got.DatePtr)
-	assert.Equal(t, pgtype.Present, got.DatePtr.Status)
+	assert.True(t, got.DatePtr.Valid)
 	assert.Equal(t, time.Date(2024, 2, 4, 0, 0, 0, 0, time.UTC), got.DatePtr.Time)
 }
 

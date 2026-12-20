@@ -5,7 +5,7 @@ import (
 	"time"
 
 	"github.com/guregu/null/v6"
-	"github.com/jackc/pgtype"
+	"github.com/jackc/pgx/v5/pgtype"
 	"github.com/shopspring/decimal"
 )
 

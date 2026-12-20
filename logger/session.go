@@ -7,9 +7,9 @@ import (
 	"runtime"
 	"runtime/debug"
 	"time"
+	"uuid"
 
 	"github.com/gin-gonic/gin"
-	"github.com/google/uuid"
 	"github.com/uozi-tech/cosy/settings"
 	"go.uber.org/zap"
 	"go.uber.org/zap/zapcore"

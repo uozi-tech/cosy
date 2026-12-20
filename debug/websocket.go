@@ -1,16 +1,25 @@
 package debug
 
 import (
+	"context"
 	"encoding/json"
 	"log"
-	"net/http"
+	"slices"
+	"strconv"
 	"sync"
 	"time"
+	"uuid"
 
+	"github.com/coder/websocket"
+	"github.com/coder/websocket/wsjson"
 	"github.com/gin-gonic/gin"
-	"github.com/google/uuid"
-	"github.com/gorilla/websocket"
-	"github.com/spf13/cast"
+)
+
+const (
+	wsReadLimit    = 512
+	wsWriteTimeout = 10 * time.Second
+	wsPingInterval = 54 * time.Second
+	wsPongTimeout  = 10 * time.Second
 )
 
 // WSConnection WebSocket connection
@@ -23,8 +32,19 @@ type WSConnection struct {
 	LastPing  time.Time       `json:"last_ping"`
 	UserAgent string          `json:"user_agent"`
 	ClientIP  string          `json:"client_ip"`
-	mutex     sync.Mutex      `json:"-"`
-	closeOnce sync.Once       `json:"-"`
+
+	mutex     sync.Mutex // guards Filters and LastPing
+	closeOnce sync.Once
+	done      chan struct{} // closed when the connection is; Send never is
+}
+
+// MarshalJSON lets the connection be listed while it is in use.
+func (ws *WSConnection) MarshalJSON() ([]byte, error) {
+	type plain WSConnection
+
+	ws.mutex.Lock()
+	defer ws.mutex.Unlock()
+	return json.Marshal((*plain)(ws))
 }
 
 // WSMessage WebSocket message
@@ -56,69 +76,59 @@ type WSFilter struct {
 	MinMemoryUsage uint64  `json:"min_memory_usage,omitempty"`
 }
 
-var upgrader = websocket.Upgrader{
-	CheckOrigin: func(r *http.Request) bool {
-		return true // Production environment should check origin
-	},
-	ReadBufferSize:  1024,
-	WriteBufferSize: 1024,
-}
-
 // HandleWebSocket handles WebSocket connections
 func HandleWebSocket(c *gin.Context) {
-	conn, err := upgrader.Upgrade(c.Writer, c.Request, nil)
+	conn, err := websocket.Accept(c.Writer, c.Request, &websocket.AcceptOptions{
+		InsecureSkipVerify: true, // Production environment should check origin
+	})
 	if err != nil {
 		log.Printf("WebSocket upgrade error: %v", err)
 		return
 	}
 
-	wsConn := &WSConnection{
-		ID:        uuid.New().String(),
-		Conn:      conn,
-		Send:      make(chan WSMessage, 256),
-		Filters:   &WSFilter{},
-		CreatedAt: time.Now(),
-		LastPing:  time.Now(),
-		UserAgent: c.GetHeader("User-Agent"),
-		ClientIP:  c.ClientIP(),
-	}
-
-	// Register connection
+	wsConn := newWSConnection(conn, c.GetHeader("User-Agent"), c.ClientIP())
 	if hub := GetMonitorHub(); hub != nil {
 		hub.wsConnections.Store(wsConn.ID, wsConn)
 	}
 
-	// Start goroutines to handle connection
-	go wsConn.writePump()
-	go wsConn.readPump()
+	go wsConn.writeLoop()
+	go wsConn.pingLoop(wsPingInterval, wsPongTimeout)
+	go wsConn.readLoop()
 
 	log.Printf("WebSocket connection established: %s", wsConn.ID)
 }
 
-// readPump reads WebSocket messages
-func (ws *WSConnection) readPump() {
-	defer func() {
-		ws.close()
-	}()
+func newWSConnection(conn *websocket.Conn, userAgent, clientIP string) *WSConnection {
+	conn.SetReadLimit(wsReadLimit)
+	now := time.Now()
+	return &WSConnection{
+		ID:        uuid.New().String(),
+		Conn:      conn,
+		Send:      make(chan WSMessage, 256),
+		Filters:   &WSFilter{},
+		CreatedAt: now,
+		LastPing:  now,
+		UserAgent: userAgent,
+		ClientIP:  clientIP,
+		done:      make(chan struct{}),
+	}
+}
 
-	ws.Conn.SetReadLimit(512)
-	ws.Conn.SetReadDeadline(time.Now().Add(60 * time.Second))
-	ws.Conn.SetPongHandler(func(string) error {
-		ws.LastPing = time.Now()
-		ws.Conn.SetReadDeadline(time.Now().Add(60 * time.Second))
-		return nil
-	})
+// readLoop handles client messages. It also has to run for pings to be answered.
+func (ws *WSConnection) readLoop() {
+	defer ws.close()
 
 	for {
-		_, message, err := ws.Conn.ReadMessage()
+		_, message, err := ws.Conn.Read(context.Background())
 		if err != nil {
-			if websocket.IsUnexpectedCloseError(err, websocket.CloseGoingAway, websocket.CloseAbnormalClosure) {
+			switch websocket.CloseStatus(err) {
+			case -1, websocket.StatusNormalClosure, websocket.StatusGoingAway, websocket.StatusNoStatusRcvd:
+			default:
 				log.Printf("WebSocket read error: %v", err)
 			}
-			break
+			return
 		}
 
-		// Handle client message
 		var msg WSMessage
 		if err := json.Unmarshal(message, &msg); err != nil {
 			log.Printf("WebSocket message unmarshal error: %v", err)
@@ -129,35 +139,59 @@ func (ws *WSConnection) readPump() {
 	}
 }
 
-// writePump writes WebSocket messages
-func (ws *WSConnection) writePump() {
-	ticker := time.NewTicker(54 * time.Second)
-	defer func() {
-		ticker.Stop()
-		ws.close()
-	}()
+// writeLoop sends the queued messages
+func (ws *WSConnection) writeLoop() {
+	defer ws.close()
 
 	for {
 		select {
-		case message, ok := <-ws.Send:
-			ws.Conn.SetWriteDeadline(time.Now().Add(10 * time.Second))
-			if !ok {
-				ws.Conn.WriteMessage(websocket.CloseMessage, []byte{})
-				return
-			}
-
-			if err := ws.Conn.WriteJSON(message); err != nil {
+		case <-ws.done:
+			return
+		case message := <-ws.Send:
+			if err := ws.write(message); err != nil {
 				log.Printf("WebSocket write error: %v", err)
-				return
-			}
-
-		case <-ticker.C:
-			ws.Conn.SetWriteDeadline(time.Now().Add(10 * time.Second))
-			if err := ws.Conn.WriteMessage(websocket.PingMessage, nil); err != nil {
 				return
 			}
 		}
 	}
+}
+
+func (ws *WSConnection) write(message WSMessage) error {
+	ctx, cancel := context.WithTimeout(context.Background(), wsWriteTimeout)
+	defer cancel()
+	return wsjson.Write(ctx, ws.Conn, message)
+}
+
+// pingLoop closes the connection once the client stops answering
+func (ws *WSConnection) pingLoop(interval, timeout time.Duration) {
+	defer ws.close()
+
+	ticker := time.NewTicker(interval)
+	defer ticker.Stop()
+
+	for {
+		select {
+		case <-ws.done:
+			return
+		case <-ticker.C:
+			if err := ws.ping(timeout); err != nil {
+				return
+			}
+		}
+	}
+}
+
+func (ws *WSConnection) ping(timeout time.Duration) error {
+	ctx, cancel := context.WithTimeout(context.Background(), timeout)
+	defer cancel()
+	if err := ws.Conn.Ping(ctx); err != nil {
+		return err
+	}
+
+	ws.mutex.Lock()
+	defer ws.mutex.Unlock()
+	ws.LastPing = time.Now()
+	return nil
 }
 
 // handleMessage handles client messages
@@ -168,7 +202,9 @@ func (ws *WSConnection) handleMessage(msg WSMessage) {
 			ws.updateFilters(filterData)
 		}
 	case "unsubscribe":
+		ws.mutex.Lock()
 		ws.Filters = &WSFilter{}
+		ws.mutex.Unlock()
 	case "ping":
 		ws.sendMessage(WSMessage{
 			Type:      "pong",
@@ -208,12 +244,19 @@ func (ws *WSConnection) updateFilters(data map[string]any) {
 	log.Printf("WebSocket filters updated for connection: %s", ws.ID)
 }
 
-// sendMessage sends a message
+// filters returns a copy of the current filters
+func (ws *WSConnection) filters() WSFilter {
+	ws.mutex.Lock()
+	defer ws.mutex.Unlock()
+	return *ws.Filters
+}
+
+// sendMessage queues a message. A client too slow to drain its queue is
+// disconnected.
 func (ws *WSConnection) sendMessage(msg WSMessage) {
 	select {
 	case ws.Send <- msg:
 	default:
-		// Channel is full, close connection
 		ws.close()
 	}
 }
@@ -225,8 +268,9 @@ func (ws *WSConnection) close() {
 			hub.wsConnections.Delete(ws.ID)
 		}
 
-		close(ws.Send)
-		ws.Conn.Close()
+		close(ws.done)
+		// The closing handshake waits for the client, a broadcast must not.
+		go func() { _ = ws.Conn.Close(websocket.StatusNormalClosure, "") }()
 		log.Printf("WebSocket connection closed: %s", ws.ID)
 	})
 }
@@ -241,149 +285,90 @@ func (mh *MonitorHub) startRealtimeService() {
 	}
 }
 
-// broadcastStats broadcasts statistics information
-func (mh *MonitorHub) broadcastStats() {
-	stats := mh.GetCurrentStats()
+// broadcast sends data to the connections whose filters want it
+func (mh *MonitorHub) broadcast(messageType string, data any, wants func(filter *WSFilter) bool) {
+	var message *WSMessage
 
-	msg := WSMessage{
-		Type:      "stats_update",
-		Data:      stats,
-		Timestamp: time.Now().Unix(),
-	}
+	mh.wsConnections.Range(func(_, value any) bool {
+		wsConn, ok := value.(*WSConnection)
+		if !ok {
+			return true
+		}
+		if filter := wsConn.filters(); !wants(&filter) {
+			return true
+		}
 
-	mh.wsConnections.Range(func(key, value any) bool {
-		if wsConn, ok := value.(*WSConnection); ok {
-			if wsConn.Filters.SubscribeStats {
-				wsConn.sendMessage(msg)
+		if message == nil {
+			// Encoded here and not when it is written: by then the trace may
+			// be changing again.
+			encoded, err := json.Marshal(data)
+			if err != nil {
+				log.Printf("WebSocket message marshal error: %v", err)
+				return false
+			}
+			message = &WSMessage{
+				Type:      messageType,
+				Data:      json.RawMessage(encoded),
+				Timestamp: time.Now().Unix(),
 			}
 		}
+		wsConn.sendMessage(*message)
 		return true
+	})
+}
+
+// broadcastStats broadcasts statistics information
+func (mh *MonitorHub) broadcastStats() {
+	mh.broadcast("stats_update", mh.GetCurrentStats(), func(filter *WSFilter) bool {
+		return filter.SubscribeStats
 	})
 }
 
 // BroadcastGoroutineUpdate broadcasts goroutine updates
 func (mh *MonitorHub) BroadcastGoroutineUpdate(trace *EnhancedGoroutineTrace) {
-	msg := WSMessage{
-		Type:      "goroutine_update",
-		Data:      trace,
-		Timestamp: time.Now().Unix(),
-	}
-
-	mh.wsConnections.Range(func(key, value any) bool {
-		if wsConn, ok := value.(*WSConnection); ok {
-			if wsConn.Filters.SubscribeGoroutines && mh.matchesGoroutineFilter(trace, wsConn.Filters) {
-				wsConn.sendMessage(msg)
-			}
-		}
-		return true
+	mh.broadcast("goroutine_update", trace, func(filter *WSFilter) bool {
+		return filter.SubscribeGoroutines && mh.matchesGoroutineFilter(trace, filter)
 	})
 }
 
 // BroadcastRequestUpdate broadcasts request updates
 func (mh *MonitorHub) BroadcastRequestUpdate(trace *RequestTrace) {
-	msg := WSMessage{
-		Type:      "request_update",
-		Data:      trace,
-		Timestamp: time.Now().Unix(),
-	}
-
-	mh.wsConnections.Range(func(key, value any) bool {
-		if wsConn, ok := value.(*WSConnection); ok {
-			if wsConn.Filters.SubscribeRequests && mh.matchesRequestFilter(trace, wsConn.Filters) {
-				wsConn.sendMessage(msg)
-			}
-		}
-		return true
+	mh.broadcast("request_update", trace, func(filter *WSFilter) bool {
+		return filter.SubscribeRequests && mh.matchesRequestFilter(trace, filter)
 	})
 }
 
 // matchesGoroutineFilter checks if goroutine matches filter
 func (mh *MonitorHub) matchesGoroutineFilter(trace *EnhancedGoroutineTrace, filter *WSFilter) bool {
-	// Status filtering
-	if len(filter.GoroutineStatus) > 0 {
-		found := false
-		for _, status := range filter.GoroutineStatus {
-			if trace.Status == status {
-				found = true
-				break
-			}
-		}
-		if !found {
+	if len(filter.GoroutineStatus) > 0 && !slices.Contains(filter.GoroutineStatus, trace.Status) {
+		return false
+	}
+	for key, value := range filter.Tags {
+		if traceValue, exists := trace.Tags[key]; !exists || traceValue != value {
 			return false
 		}
 	}
-
-	// Tag filtering
-	if len(filter.Tags) > 0 {
-		for key, value := range filter.Tags {
-			if traceValue, exists := trace.Tags[key]; !exists || traceValue != value {
-				return false
-			}
-		}
-	}
-
-	// Performance filtering
 	if filter.MinCPUUsage > 0 && trace.CPUUsage < filter.MinCPUUsage {
 		return false
 	}
-	if filter.MinMemoryUsage > 0 && trace.MemoryUsage < filter.MinMemoryUsage {
-		return false
-	}
-
-	return true
+	return filter.MinMemoryUsage == 0 || trace.MemoryUsage >= filter.MinMemoryUsage
 }
 
 // matchesRequestFilter checks if request matches filter
 func (mh *MonitorHub) matchesRequestFilter(trace *RequestTrace, filter *WSFilter) bool {
-	// Method filtering
-	if len(filter.RequestMethods) > 0 {
-		found := false
-		for _, method := range filter.RequestMethods {
-			if trace.ReqMethod == method {
-				found = true
-				break
-			}
-		}
-		if !found {
-			return false
-		}
+	if len(filter.RequestMethods) > 0 && !slices.Contains(filter.RequestMethods, trace.ReqMethod) {
+		return false
 	}
-
-	// Status code filtering
-	if len(filter.StatusCodes) > 0 {
-		found := false
-		for _, code := range filter.StatusCodes {
-			if trace.RespStatusCode == cast.ToString(code) {
-				found = true
-				break
-			}
-		}
-		if !found {
-			return false
-		}
+	if len(filter.StatusCodes) > 0 && !slices.ContainsFunc(filter.StatusCodes, func(code int) bool {
+		return trace.RespStatusCode == strconv.Itoa(code)
+	}) {
+		return false
 	}
-
-	// User ID filtering
-	if len(filter.UserIDs) > 0 {
-		found := false
-		for _, userID := range filter.UserIDs {
-			if trace.UserID == userID {
-				found = true
-				break
-			}
-		}
-		if !found {
-			return false
-		}
+	if len(filter.UserIDs) > 0 && !slices.Contains(filter.UserIDs, trace.UserID) {
+		return false
 	}
-
-	// Duration filtering
 	if filter.MinDuration > 0 && trace.Duration < filter.MinDuration {
 		return false
 	}
-	if filter.MaxDuration > 0 && trace.Duration > filter.MaxDuration {
-		return false
-	}
-
-	return true
+	return filter.MaxDuration <= 0 || trace.Duration <= filter.MaxDuration
 }

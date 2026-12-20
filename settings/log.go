@@ -36,7 +36,8 @@ type LogConfig struct {
 	// time.
 
 	// Compress determines if the rotated log files should be compressed
-	// using gzip. The default is not to perform compression.
+	// using gzip. The default is not to perform compression. It only applies to
+	// size-based rotation.
 	Compress bool
 }
 
