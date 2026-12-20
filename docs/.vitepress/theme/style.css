@@ -154,3 +154,12 @@
   -webkit-text-fill-color: transparent !important;
   background-clip: text !important;
 }
+
+/**
+ * Component: Debug panel demo
+ * The button dims itself with an inline style, the Content-Security-Policy blocks inline handlers.
+ * -------------------------------------------------------------------------- */
+
+#debug-demo-fullscreen:hover {
+  opacity: 1 !important;
+}

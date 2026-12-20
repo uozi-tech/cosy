@@ -1,2 +1,8 @@
+# The build replaces {inline-script-hashes}, see docs/.vitepress/config.mts
+/*
+  Content-Security-Policy: default-src 'self'; script-src 'self' {inline-script-hashes}; style-src 'self' 'unsafe-inline'; img-src 'self' data: https://github.com https://www.github.com https://avatars.githubusercontent.com; font-src 'self' data:; object-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors 'self'
+  X-Frame-Options: SAMEORIGIN
+  X-Content-Type-Options: nosniff
+
 https://cosy-docs.pages.dev/*
   X-Robots-Tag: noindex
