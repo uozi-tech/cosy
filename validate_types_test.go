@@ -2,6 +2,7 @@ package cosy
 
 import (
 	"database/sql"
+	"database/sql/driver"
 	"net/http"
 	"testing"
 
@@ -215,5 +216,21 @@ func TestValidateJudgesTheValueInAValuer(t *testing.T) {
 			"text": "omitempty,min=3,max=5", "number": "omitempty,max=10", "amount": "omitempty,max=10",
 		}).validate()
 		assert.Equal(t, valid, len(errs) == 0, "%s: %v", body, errs)
+	}
+}
+
+type typedSecret struct{ Plain *string }
+
+// Value is for the database. It may change the value, and it may expect a value
+// that a request did not set.
+func (s typedSecret) Value() (driver.Value, error) { return "encrypted " + *s.Plain, nil }
+
+func TestValidateDoesNotAskOtherTypesForTheirColumn(t *testing.T) {
+	type model struct {
+		Secret typedSecret `json:"secret"`
+	}
+	for _, body := range []string{`{"secret":{"Plain":null}}`, `{"secret":{"Plain":"abc"}}`} {
+		context, _ := newJSONTestContext(t, http.MethodPost, "/models", body)
+		assert.Empty(t, Core[model](context).SetValidRules(gin.H{"secret": "required,max=5"}).validate(), body)
 	}
 }

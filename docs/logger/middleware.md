@@ -129,7 +129,7 @@ logger.SetAuditMaskRules(logger.AuditMaskRules{})
 - URL 路径中的内容，例如 `/reset/<token>`
 - 名称和值分开存放的列表，例如 `[{"name": "password", "value": "x"}]`
 - `session_logs`，即业务代码写入的会话日志和 SQL。SQL 的参数值见 [GORM 日志](./gorm-integration#参数值)
-- JSON 字符串里其他格式的文本，例如 XML 元素和 YAML
+- JSON 字符串里其他格式的文本，例如 XML 元素、YAML、命令行参数 `--password x`、`Authorization: Bearer x`，以及 URL 里的 `user:password@host`
 
 ::: warning 从 v1.37 及更早版本升级
 - 名称里含 `token` 的普通字段也会被遮盖，例如 `max_tokens`、`token_count`。需要保留的请加入 `Exclude`

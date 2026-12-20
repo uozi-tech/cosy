@@ -285,7 +285,7 @@ func (m *auditMask) pairs(s string, depth int) string {
 		switch {
 		case isQuoted:
 			masked = quote + maskedValue + quote
-			end, _ = quotedEnd(s, value)
+			end = quotedValueEnd(s, value)
 		case value < len(s) && (s[value] == '[' || s[value] == '{' || !isParam && quotedName):
 			masked = `"` + maskedValue + `"`
 			end = valueEnd(s, value)
@@ -411,21 +411,32 @@ func openingQuote(s string, i int) (quote string, ok bool) {
 	return "", false
 }
 
+// quotedValueEnd is quotedEnd for a value, which can be a GraphQL block string.
+func quotedValueEnd(s string, i int) int {
+	const block = `"""`
+	if strings.HasPrefix(s[i:], block) {
+		if n := strings.Index(s[i+len(block):], block); n >= 0 {
+			return i + n + 2*len(block)
+		}
+		return len(s)
+	}
+	end, _ := quotedEnd(s, i)
+	return end
+}
+
 // quotedEnd returns the index after the quoted text that opens at s[i], or the
 // end of s when nothing closes it.
 func quotedEnd(s string, i int) (end int, closed bool) {
-	const block = `"""` // a GraphQL block string
-	if strings.HasPrefix(s[i:], block) {
-		if n := strings.Index(s[i+len(block):], block); n >= 0 {
-			return i + n + 2*len(block), true
-		}
-		return len(s), false
-	}
 	quote, _ := openingQuote(s, i)
 	level, backslashes := len(quote)-1, 0
 	for j := i + len(quote); j < len(s); j++ {
 		if s[j] == '\\' {
 			backslashes++
+			continue
+		}
+		if quote == "'" && strings.HasPrefix(s[j:], "''") { // SQL has a quote twice
+			j++
+			backslashes = 0
 			continue
 		}
 		if s[j] == quote[level] && (level == 0 && backslashes%2 == 0 || level > 0 && backslashes <= level) {
@@ -441,7 +452,7 @@ func valueEnd(s string, i int) int {
 	for depth := 0; i < len(s); i++ {
 		switch s[i] {
 		case '"':
-			end, _ := quotedEnd(s, i)
+			end := quotedValueEnd(s, i)
 			if depth == 0 {
 				return end
 			}

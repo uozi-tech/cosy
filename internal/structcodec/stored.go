@@ -137,7 +137,7 @@ func Stored(typ reflect.Type, input any) (value any, ok bool) {
 	}
 
 	if kind == reflect.Interface ||
-		kind == reflect.Struct && typ != decimalType && !typ.Implements(valuerType) && registeredConverter(typ) == nil {
+		kind == reflect.Struct && typ != decimalType && !isNullable(typ) && registeredConverter(typ) == nil {
 		return nil, false
 	}
 	converted, err := Convert(typ, input)
@@ -145,6 +145,17 @@ func Stored(typ reflect.Type, input any) (value any, ok bool) {
 		return nil, false
 	}
 	return comparableValue(reflect.ValueOf(converted))
+}
+
+// isNullable reports whether typ is a value that may be NULL, such as
+// sql.NullInt64 or null.Int, which can be sent as the object it is. Value of
+// other types is left alone: it may encrypt, or expect more than a request sets.
+func isNullable(typ reflect.Type) bool {
+	switch typ.PkgPath() {
+	case "database/sql", nullStringType.PkgPath():
+		return typ.Implements(valuerType)
+	}
+	return false
 }
 
 func isWholeNumber(number float64) bool {
@@ -185,9 +196,8 @@ func comparableValue(value reflect.Value) (any, bool) {
 		case nullStringType:
 			return value.Interface().(null.String).String, true
 		}
-		// A column of one value, such as sql.NullInt64, sent as the object it is
-		if valuer, ok := value.Interface().(driver.Valuer); ok {
-			if column, err := valuer.Value(); err == nil && column != nil {
+		if isNullable(value.Type()) {
+			if column, err := value.Interface().(driver.Valuer).Value(); err == nil && column != nil {
 				return comparableValue(reflect.ValueOf(column))
 			}
 		}
