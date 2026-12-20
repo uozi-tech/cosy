@@ -1,6 +1,8 @@
 package sonyflake
 
 import (
+	"os"
+	"os/exec"
 	"sync"
 	"testing"
 	"time"
@@ -80,6 +82,20 @@ func TestNoPrivateAddress(t *testing.T) {
 	id, err = NextIDWithError()
 	assert.NoError(t, err)
 	assert.NotEqual(t, uint64(0), id)
+}
+
+// A mistake in the settings still ends the process at the start.
+func TestInvalidMachineID(t *testing.T) {
+	withSettings(t, settings.Sonyflake{MachineID: 1 << 16})
+	if os.Getenv("SONYFLAKE_TEST_INVALID") != "" {
+		Init()
+		return
+	}
+	cmd := exec.Command(os.Args[0], "-test.run=^"+t.Name()+"$")
+	cmd.Env = append(os.Environ(), "SONYFLAKE_TEST_INVALID=1")
+	output, err := cmd.CombinedOutput()
+	assert.Error(t, err)
+	assert.Contains(t, string(output), sonyflake.ErrInvalidMachineID.Error())
 }
 
 func TestNextIDConcurrentFirstUse(t *testing.T) {
