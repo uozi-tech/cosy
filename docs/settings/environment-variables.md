@@ -59,7 +59,7 @@ func main() {
 | EnableHTTPS | `SERVER_ENABLE_HTTPS` | `COSY_SERVER_ENABLE_HTTPS` | bool | 启用 HTTPS |
 | SSLCert | `SERVER_SSL_CERT` | `COSY_SERVER_SSL_CERT` | string | SSL 证书路径 |
 | SSLKey | `SERVER_SSL_KEY` | `COSY_SERVER_SSL_KEY` | string | SSL 密钥路径 |
-| EnableH2 | `SERVER_ENABLE_H2` | `COSY_SERVER_ENABLE_H2` | bool | 启用 HTTP/2，默认 `true` |
+| EnableH2 | `SERVER_ENABLE_H2` | `COSY_SERVER_ENABLE_H2` | bool | 启用 HTTP/2，默认 `false` |
 | EnableH3 | `SERVER_ENABLE_H3` | `COSY_SERVER_ENABLE_H3` | bool | 启用 HTTP/3，默认 `false` |
 | TrustedProxies | `SERVER_TRUSTED_PROXIES` | `COSY_SERVER_TRUSTED_PROXIES` | []string | 信任的反向代理，多个地址用逗号分隔，默认不信任任何代理 |
 | ReadHeaderTimeoutSeconds | `SERVER_READ_HEADER_TIMEOUT_SECONDS` | `COSY_SERVER_READ_HEADER_TIMEOUT_SECONDS` | int | 读取请求头的时限，默认 10 秒 |

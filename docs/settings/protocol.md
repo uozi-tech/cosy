@@ -94,12 +94,11 @@ server:
 | `EnableHTTPS` | bool | `false` | 是否启用 HTTPS 协议 |
 | `SSLCert` | string | `""` | SSL 证书文件路径 |
 | `SSLKey` | string | `""` | SSL 密钥文件路径 |
-| `EnableH2` | bool | `true` | 是否启用 HTTP/2 支持 |
+| `EnableH2` | bool | `false` | 是否启用 HTTP/2 支持 |
 | `EnableH3` | bool | `false` | 是否启用 HTTP/3 支持 |
 
 ::: warning 自 v1.38.0 起
-- `EnableH2 = false` 会真正关闭 HTTP/2。此前它不起作用，客户端仍然可以协商到 HTTP/2。如果配置文件里写着 `EnableH2 = false`（例如从示例配置复制而来）而又需要 HTTP/2，请改为 `true`。
-- 没有写 `EnableH2` 时默认启用，与此前的实际行为一致。
+`EnableH2 = false`（默认值）会真正关闭 HTTP/2。此前只提供 HTTP/2 的客户端仍然可以连上，同时支持 HTTP/1.1 的客户端（例如浏览器）用的是 HTTP/1.1。如果有只支持 HTTP/2 的客户端，请设为 `true`。
 :::
 
 ## 协议说明

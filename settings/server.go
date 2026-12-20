@@ -52,8 +52,7 @@ type Server struct {
 const DefaultRunMode = "release"
 
 var ServerSettings = &Server{
-	RunMode:  DefaultRunMode,
-	EnableH2: true,
+	RunMode: DefaultRunMode,
 }
 
 // DefaultPayloadMaxBytes is the request-body cap applied when

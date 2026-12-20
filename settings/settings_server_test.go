@@ -13,7 +13,7 @@ import (
 var defaultServer = *ServerSettings
 
 func TestServerDefaults(t *testing.T) {
-	assert.Equal(t, Server{RunMode: "release", EnableH2: true}, defaultServer)
+	assert.Equal(t, Server{RunMode: "release"}, defaultServer)
 }
 
 func TestRunModeSources(t *testing.T) {

@@ -74,6 +74,8 @@ flowchart TD
 
 ::: tip ids 的格式
 `ids` 是字符串或数字组成的数组，最多 65000 个（受数据库单条语句的参数上限约束）。格式不符时接口返回 `406`，`errors.ids` 为违反的规则。批量删除和批量恢复有同样的数量限制。
+
+自 `v1.38.0` 起，`ids` 在 `BeforeExecuteHook` 之前校验。如果客户端提交的是名称之类的值，请在 `BeforeDecodeHook` 中把 `ctx.Payload["ids"]` 换成记录的 ID。
 :::
 
 ::: warning 空 payload
