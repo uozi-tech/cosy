@@ -131,7 +131,9 @@ func (t *Instance) setUp() {
 	t.warnFixedTableNames()
 
 	// Initialize router
-	router.Init()
+	if err := router.Init(); err != nil {
+		logger.Fatal(err)
+	}
 }
 
 // warnFixedTableNames reports the models the table prefix has no effect on,
