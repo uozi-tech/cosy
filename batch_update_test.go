@@ -131,7 +131,7 @@ func testBatchModify(t *testing.T, instance *sandbox.Instance) {
 		return
 	}
 
-	resp, err = c.Get("/users")
+	resp, err = c.Get("/users?sort_by=created_at") // not every id type is ordered
 	if err != nil {
 		t.Error(err)
 		return
