@@ -183,3 +183,40 @@ func processItem() error {
 ```
 
 如果传入的不是 `cosy.Error` 类型的错误，函数会原样返回错误而不做任何修改。
+
+## 声明 HTTP 状态码
+
+在 `v1.38.0` 中，我们新增了 `cosy.WithHTTPStatus` 函数，用于声明某个错误由 `cosy.ErrHandler`（以及 `ctx.AbortWithError`）响应时使用的 HTTP 状态码。
+
+```go
+func WithHTTPStatus(err error, status int) error
+```
+
+此前所有 `cosy.Error` 都以 HTTP 500 响应；不声明时仍然是 500，现有代码的行为不变。推荐在定义错误的地方一并声明：
+
+```go
+package article
+
+import (
+	"net/http"
+
+	"github.com/uozi-tech/cosy"
+)
+
+var (
+	e                  = cosy.NewErrorScope("article")
+	ErrArticleNotFound = cosy.WithHTTPStatus(e.New(4041, "Article not found"), http.StatusNotFound)
+	ErrSlugConflict    = cosy.WithHTTPStatus(e.New(4091, "Slug already exists"), http.StatusConflict)
+)
+```
+
+说明：
+
+- 响应体不变，仍然是 `scope`、`code`、`message`、`params`，状态码不会出现在 JSON 里（`Error.HTTPStatus` 的 JSON 标签是 `-`）。
+- `WithHTTPStatus` 返回一个新的错误副本，不修改传入的错误；传入的不是 `cosy.Error` 时原样返回。
+- 只接受 400–599，其他值在响应时被忽略，仍然返回 500。
+- 经 `fmt.Errorf("...: %w", err)` 包装后状态码依然生效；`cosy.WrapErrorWithParams` 会保留状态码（同时不再与原错误共享 `Params` 的底层数组）。
+- 动态创建的错误（例如 `e.NewWithParams(...)`）在返回处包一层 `cosy.WithHTTPStatus` 即可。
+- 文档生成器（`errdef`）按 `e.New(code, "message")` 匹配，写成上例的一行形式不影响生成。
+- 把已有错误从 500 改成 4xx 时，请先确认前端对 401 / 403 / 404 等状态的全局处理（例如 401 跳转登录）不会误伤业务错误。
+

@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"slices"
 	"strings"
 
 	"github.com/gin-gonic/gin"
@@ -45,6 +46,9 @@ type Error struct {
 	Code    int32    `json:"code"`
 	Message string   `json:"message"`
 	Params  []string `json:"params,omitempty"`
+	// HTTPStatus is the response status ErrHandler writes for this error; 0 (the default) keeps 500.
+	// Set it with WithHTTPStatus. It is not part of the JSON body.
+	HTTPStatus int `json:"-"`
 }
 
 func (e *Error) Error() string {
@@ -78,15 +82,35 @@ func NewErrorWithParams(code int32, message string, params ...string) error {
 // WrapErrorWithParams adds parameters to an existing error
 func WrapErrorWithParams(err error, params ...string) error {
 	if cErr, ok := errors.AsType[*Error](err); ok {
-		newErr := &Error{
-			Scope:   cErr.Scope,
-			Code:    cErr.Code,
-			Message: cErr.Message,
-			Params:  append(cErr.Params, params...),
-		}
-		return newErr
+		newErr := *cErr
+		newErr.Params = append(slices.Clone(cErr.Params), params...)
+		return &newErr
 	}
 	return err
+}
+
+// WithHTTPStatus returns a copy of a cosy error that ErrHandler responds to with the given HTTP status instead of
+// 500; the JSON body is unchanged. Declare it next to the error, e.g.
+//
+//	ErrArticleNotFound = cosy.WithHTTPStatus(e.New(4041, "Article not found"), http.StatusNotFound)
+//
+// A status outside 400-599 is ignored when responding (500 is used). Errors that are not a cosy error are
+// returned unchanged.
+func WithHTTPStatus(err error, status int) error {
+	if cErr, ok := errors.AsType[*Error](err); ok {
+		newErr := *cErr
+		newErr.HTTPStatus = status
+		return &newErr
+	}
+	return err
+}
+
+// httpStatus is the response status of a cosy error: its declared status when it is a 4xx/5xx, else 500.
+func (e *Error) httpStatus() int {
+	if e.HTTPStatus >= http.StatusBadRequest && e.HTTPStatus <= 599 {
+		return e.HTTPStatus
+	}
+	return http.StatusInternalServerError
 }
 
 // errorResp error response
@@ -99,7 +123,7 @@ func errorResp(c *gin.Context, err error) {
 			Message: gorm.ErrRecordNotFound.Error(),
 		})
 	case errors.As(err, &cErr):
-		c.JSON(http.StatusInternalServerError, cErr)
+		c.JSON(cErr.httpStatus(), cErr)
 	default:
 		if settings.ServerSettings.RunMode != gin.ReleaseMode {
 			c.JSON(http.StatusInternalServerError, &Error{
