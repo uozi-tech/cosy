@@ -45,6 +45,7 @@ func main() {
 | 配置项 | 环境变量 (无前缀) | 环境变量 (前缀: COSY_) | 类型 | 说明 |
 |--------|------------------|----------------------|------|------|
 | PageSize | `APP_PAGE_SIZE` | `COSY_APP_PAGE_SIZE` | int | 分页大小 |
+| MaxPageSize | `APP_MAX_PAGE_SIZE` | `COSY_APP_MAX_PAGE_SIZE` | int | 客户端可请求的最大分页大小，默认 1000，负数表示不限制 |
 | JwtSecret | `APP_JWT_SECRET` | `COSY_APP_JWT_SECRET` | string | JWT 密钥 |
 
 ### Server 配置段

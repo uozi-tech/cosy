@@ -87,7 +87,9 @@ Query 请求参数说明
 - sort_by: 排序字段
 - order: desc 倒序，asc 顺序
 - page: 当前页数
-- page_size: 每页数量
+- page_size: 每页数量，不传时使用配置项 `App.PageSize`
+
+自 `v1.38.0` 起，`page_size` 不能超过配置项 `App.MaxPageSize`（默认 1000），超出时按上限返回，负数也按上限处理，响应的 `pagination.per_page` 是实际使用的值。需要一次取回全部数据时，请使用[非分页列表](#非分页列表)，或把 `App.MaxPageSize` 设为负数关闭限制。
 
 :::: tip 提示
 如需同时查看已软删除的数据，可在查询参数中加入 `trash=true`。

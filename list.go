@@ -2,6 +2,7 @@ package cosy
 
 import (
 	"fmt"
+	"math"
 	"net/http"
 	"strings"
 
@@ -31,16 +32,12 @@ type ListService[T any] struct {
 
 // GetPagingParams get paging params
 func GetPagingParams(c *gin.Context) (page, offset, pageSize int) {
-	page = cast.ToInt(c.Query("page"))
-	if page == 0 {
-		page = 1
+	page = max(cast.ToInt(c.Query("page")), 1)
+	pageSize = settings.AppSettings.EffectivePageSize(cast.ToInt(c.Query("page_size")))
+	if pageSize > 0 {
+		// beyond the last page either way, but the product must not overflow
+		offset = min(page-1, math.MaxInt/pageSize) * pageSize
 	}
-	pageSize = cast.ToInt(settings.AppSettings.PageSize)
-	reqPageSize := c.Query("page_size")
-	if reqPageSize != "" {
-		pageSize = cast.ToInt(reqPageSize)
-	}
-	offset = (page - 1) * pageSize
 	return
 }
 
@@ -137,16 +134,7 @@ func (c *Ctx[T]) PagingListData() *model.DataList {
 	delete(result.Statement.Clauses, "LIMIT")
 	result.Count(&totalRecords)
 
-	page := cast.ToInt(c.Query("page"))
-	if page == 0 {
-		page = 1
-	}
-
-	pageSize := settings.AppSettings.PageSize
-	if reqPageSize := c.Query("page_size"); reqPageSize != "" {
-		pageSize = cast.ToInt(reqPageSize)
-	}
-
+	page, _, pageSize := GetPagingParams(c.Context)
 	data.Pagination = model.Pagination{
 		Total:       totalRecords,
 		PerPage:     pageSize,
@@ -188,10 +176,7 @@ func (c *Ctx[T]) PagingList() {
 
 // EmptyPagingList return empty list
 func (c *Ctx[T]) EmptyPagingList() {
-	pageSize := settings.AppSettings.PageSize
-	if reqPageSize := c.Query("page_size"); reqPageSize != "" {
-		pageSize = cast.ToInt(reqPageSize)
-	}
+	_, _, pageSize := GetPagingParams(c.Context)
 
 	data := &model.DataList{Data: make([]any, 0)}
 	data.Pagination.PerPage = pageSize
