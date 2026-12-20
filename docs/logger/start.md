@@ -47,12 +47,18 @@ import (
 
 func main() {
     // 初始化配置
-    settings.InitSettings()
+    settings.Init("app.ini")
 
-    // 初始化 SLS
-    ctx, cancel := context.WithCancel(context.Background())
-    defer cancel()
-    go logger.InitSLS(ctx)
+    // 初始化日志，退出前发完 SLS 中剩余的日志
+    logger.Init(settings.ServerSettings.RunMode)
+    defer logger.Sync()
+
+    // 配置了 SLS 时，初始化审计日志的发送端
+    if settings.SLSSettings.Enable() {
+        if err := logger.InitAuditSLSProducer(context.Background()); err != nil {
+            logger.Warnf("初始化审计日志失败: %v", err)
+        }
+    }
 
     // 初始化数据库
     db := initDB()
@@ -102,6 +108,8 @@ MaxSize = 100
 MaxAge = 30
 MaxBackups = 10
 Compress = true
+FileMode = 0640
+ShowSQLValues = false
 ```
 
 配置参数说明：
@@ -114,6 +122,8 @@ Compress = true
 - `MaxAge`: 日志文件保留天数（默认保留所有旧 Log 文件；按日期轮转时，若 `MaxAge` 与 `MaxBackups` 都未设置，则保留 7 天）
 - `MaxBackups`: 保留的旧日志文件数量（默认保留所有旧 Log 文件）。可与 `MaxAge` 同时设置，满足任一条件的旧文件都会被清理
 - `Compress`: 是否使用 gz 压缩旧日志文件，仅在按大小轮转时生效
+- `FileMode`: 日志文件的权限，八进制，自 v1.38.0 起可用，环境变量为 `LOG_FILE_MODE`。设置后也会修改已有日志文件的权限，且不受 umask 影响；所有者必须可读写，否则启动失败。YAML、TOML、JSON 中要加引号（`"0640"`）。留空时与之前相同：`0644`，按大小轮转时新文件为 `0600`
+- `ShowSQLValues`: 在 release 模式下也显示 SQL 日志的参数值，默认 false，自 v1.38.0 起可用，见 [GORM 日志](./gorm-integration#参数值)
 
 启用后在日志文件存储目录下会自动创建 `info.log` 和 `error.log` 两个日志文件，分别记录不同级别的日志信息。
 
@@ -123,6 +133,8 @@ Compress = true
 
 - **控制台日志**：使用易于阅读的文本格式，带有彩色级别标识
 - **文件日志**：使用结构化的 JSON 格式，便于日志解析和分析
+
+自 v1.38.0 起，控制台中每条日志只占一行：消息里的换行等控制字符显示为 `\n`、`\x1b` 这样的转义形式，避免请求中的内容伪造日志。多行消息（例如 panic 的调用栈）和自带颜色代码的消息因此会显示为一行；制表符不变，文件日志、SLS 和日志直写中的内容不变。
 
 JSON 格式的日志文件可以轻松地被日志分析工具（如 ELK 或 Grafana Loki）采集和处理，便于集中式日志管理和分析。
 
