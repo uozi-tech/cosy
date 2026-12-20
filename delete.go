@@ -23,7 +23,7 @@ func (c *Ctx[T]) Destroy() {
 				return
 			}
 			if c.deletesPermanently() {
-				c.Tx = c.Tx.Unscoped()
+				c.Tx = unscopedSession(c.Tx)
 			}
 			// Hooks decide by the record, so they get it before the scopes they
 			// may register are known.
@@ -60,7 +60,7 @@ func (c *Ctx[T]) Recover() {
 			if !c.loadParamID() {
 				return
 			}
-			c.Tx = c.Tx.Unscoped()
+			c.Tx = unscopedSession(c.Tx)
 			if !c.takeRecord(c.applyGormScopes(c.Tx.Session(&gorm.Session{})), &c.Model) {
 				return
 			}
@@ -92,6 +92,13 @@ func (c *Ctx[T]) Recover() {
 			ctx.JSON(http.StatusNoContent, nil)
 		}).
 		DestroyOrRecover()
+}
+
+// unscopedSession includes the trash. What Unscoped returns collects the
+// conditions of every query run on it: a hook that looked something up on ctx.Tx
+// would otherwise make the write after it miss the record.
+func unscopedSession(tx *gorm.DB) *gorm.DB {
+	return tx.Unscoped().Session(&gorm.Session{})
 }
 
 // deletesPermanently reports whether the delete bypasses the trash, because the

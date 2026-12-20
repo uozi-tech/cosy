@@ -6,7 +6,6 @@ import (
 	"github.com/gin-gonic/gin"
 	"github.com/samber/lo"
 	"github.com/uozi-tech/cosy/model"
-	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
 )
 
@@ -50,13 +49,11 @@ func (c *Ctx[T]) BatchDestroy() {
 				return
 			}
 			if c.deletesPermanently() {
-				ctx.Tx = ctx.Tx.Unscoped()
+				ctx.Tx = unscopedSession(ctx.Tx)
 			}
-			// The delete must not change ctx.Tx itself, executed hooks go on using it.
-			ctx.Tx = ctx.Tx.Session(&gorm.Session{})
 			// Not Delete(&c.OriginModel, ids): GORM drops that condition when a
 			// hook has left no ids, and everything in the scopes would go.
-			err := ctx.applyGormScopes(ctx.Tx).
+			err := ctx.scopedWrite().
 				Where(clause.IN{Column: clause.PrimaryColumn, Values: lo.ToAnySlice(ids)}).
 				Delete(&c.OriginModel).Error
 			if err != nil {
@@ -102,8 +99,8 @@ func (c *Ctx[T]) BatchRecover() {
 			if !ok {
 				return
 			}
-			ctx.Tx = ctx.Tx.Unscoped().Session(&gorm.Session{})
-			result := ctx.applyGormScopes(ctx.Tx).
+			ctx.Tx = unscopedSession(ctx.Tx)
+			result := ctx.scopedWrite().
 				Where(c.itemKey+" in ?", ids).Model(&c.Model)
 
 			var err error
