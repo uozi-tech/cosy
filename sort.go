@@ -2,10 +2,10 @@ package cosy
 
 import (
 	"reflect"
-	"strings"
 	"sync"
 
 	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
 	"gorm.io/gorm/schema"
 )
 
@@ -26,20 +26,20 @@ func (c *Ctx[T]) sortOrder(db *gorm.DB) *gorm.DB {
 	}
 
 	sortBy = c.resolveColumn(sortBy)
+	// may be the alias of an expression, which has no table
+	column := clause.Column{Name: sortBy, Raw: true}
 
-	if sortBy != c.itemKey && !c.columnWhiteList[sortBy] {
+	if sortBy == c.itemKey {
+		column = c.ownColumn(sortBy)
+	} else if !c.columnWhiteList[sortBy] {
 		s, _ := schema.Parse(c.Model, &sync.Map{}, schema.NamingStrategy{})
 		if field, ok := s.FieldsByDBName[sortBy]; !ok || isHidden(s, field) {
 			return db
 		}
+		column = c.ownColumn(sortBy)
 	}
 
-	var sb strings.Builder
-	sb.WriteString(sortBy)
-	sb.WriteString(" ")
-	sb.WriteString(order)
-
-	return db.Order(sb.String())
+	return db.Order(clause.OrderByColumn{Column: column, Desc: order == "desc"})
 }
 
 // isHidden reports whether a response leaves the field out. The order of the rows

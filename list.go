@@ -11,7 +11,6 @@ import (
 	"github.com/gin-gonic/gin"
 	"github.com/spf13/cast"
 	"github.com/uozi-tech/cosy/filter"
-	"github.com/uozi-tech/cosy/logger"
 	"github.com/uozi-tech/cosy/model"
 	"github.com/uozi-tech/cosy/settings"
 	"gorm.io/gorm"
@@ -61,13 +60,7 @@ func (c *Ctx[T]) combineStdSelectorRequest() {
 			_ = tx.AddError(filter.ErrTooManyValues)
 			return tx
 		}
-		var sb strings.Builder
-		_, err := fmt.Fprintf(&sb, "%s IN ?", c.itemKey)
-		if err != nil {
-			logger.Error(err)
-			return tx
-		}
-		return tx.Where(sb.String(), StdSelectorInitID)
+		return tx.Where("? IN ?", c.ownColumn(c.itemKey), StdSelectorInitID)
 	})
 }
 

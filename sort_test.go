@@ -43,7 +43,10 @@ func TestSortBySkipsHiddenColumns(t *testing.T) {
 		if !ok {
 			return ""
 		}
-		return orderBy.Columns[0].Column.Name
+		if orderBy.Columns[0].Desc {
+			return orderBy.Columns[0].Column.Name + " desc"
+		}
+		return orderBy.Columns[0].Column.Name + " asc"
 	}
 	none := func(*Ctx[sortItem]) {}
 
