@@ -72,17 +72,23 @@ func bindJSONPayload(c *gin.Context, dst any) error {
 	return decodeJSON(raw, dst)
 }
 
+// maxBodyPreallocation bounds the buffer reserved for a body before any of it
+// has arrived. Content-Length is only a claim: connections that announce a
+// large body and send nothing must stay cheap.
+const maxBodyPreallocation = 64 << 10
+
 // readBody is io.ReadAll with the buffer sized up front from Content-Length
 // (capped by the body limit), so a typical request is read in one allocation
 // instead of doubling from 512 bytes.
 func readBody(body io.Reader, contentLength, limit int64) ([]byte, error) {
 	size := int64(512)
 	if contentLength > 0 {
-		size = contentLength + 1 // +1 so the final Read sees io.EOF without growing
+		size = min(contentLength, maxBodyPreallocation)
 	}
-	if limit >= 0 && size > limit+1 {
-		size = limit + 1
+	if limit >= 0 {
+		size = min(size, limit)
 	}
+	size++ // so the final Read sees io.EOF without growing
 	buf := make([]byte, 0, size)
 	for {
 		if len(buf) == cap(buf) {
