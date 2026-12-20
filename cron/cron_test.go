@@ -116,3 +116,25 @@ func TestJobPanic(t *testing.T) {
 	t.Cleanup(Stop)
 	assert.Eventually(t, func() bool { return runs.Load() >= 2 }, 3*time.Second, 10*time.Millisecond)
 }
+
+// The function of a job may register further jobs, which start with the others.
+func TestRegisterJobWhileStarting(t *testing.T) {
+	var runs atomic.Int32
+	RegisterJob("outer", func(gocron.Scheduler) {
+		registerRunOnce(t, "inner", func() { runs.Add(1) })
+	})
+	t.Cleanup(func() { delete(registeredJobs, "outer") })
+
+	started := make(chan struct{})
+	go func() {
+		Start()
+		close(started)
+	}()
+	select {
+	case <-started:
+	case <-time.After(3 * time.Second):
+		t.Fatal("Start is blocked")
+	}
+	t.Cleanup(Stop)
+	assert.Eventually(t, func() bool { return runs.Load() == 1 }, 3*time.Second, 10*time.Millisecond)
+}
