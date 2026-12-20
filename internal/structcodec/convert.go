@@ -10,7 +10,7 @@ import (
 	"unsafe"
 
 	"github.com/guregu/null/v6"
-	"github.com/jackc/pgtype"
+	"github.com/jackc/pgx/v5/pgtype"
 	"github.com/shopspring/decimal"
 	"github.com/spf13/cast"
 )
@@ -142,7 +142,12 @@ func decodeReflect(input any, target reflect.Value, path string) error {
 	if decoder := builtinSpecialDecoder(target.Type()); decoder != nil {
 		return decoder(unsafe.Pointer(target.Addr().Pointer()), input, path)
 	}
+	return decodeGeneric(input, target, path)
+}
 
+// decodeGeneric converts a non-nil input by the kind of the target alone,
+// ignoring the decoders specific to its type.
+func decodeGeneric(input any, target reflect.Value, path string) error {
 	inputValue := reflect.ValueOf(input)
 	if inputValue.Type().AssignableTo(target.Type()) && !isContainerKind(target.Kind()) {
 		target.Set(inputValue)
@@ -630,23 +635,54 @@ func decodeNullString(dst unsafe.Pointer, input any, path string) error {
 	return nil
 }
 
-func decodePGDate(dst unsafe.Pointer, input any, _ string) error {
-	if input == nil {
+func decodePGDate(dst unsafe.Pointer, input any, path string) error {
+	if input == nil || isNilPointer(input) {
 		return nil
 	}
-	result := pgtype.Date{}
-	_ = result.Set(input)
-	*(*pgtype.Date)(dst) = result
+	target := (*pgtype.Date)(dst)
+	switch value := input.(type) {
+	case string:
+		return parsePGDate(target, value, path)
+	case *string:
+		return parsePGDate(target, *value, path)
+	case time.Time:
+		*target = pgtype.Date{Time: value, Valid: true}
+	case *time.Time:
+		*target = pgtype.Date{Time: *value, Valid: true}
+	default:
+		return decodeGeneric(input, reflect.ValueOf(target).Elem(), path)
+	}
 	return nil
 }
 
-func decodePGDatePointer(dst unsafe.Pointer, input any, _ string) error {
-	if input == nil {
+func decodePGDatePointer(dst unsafe.Pointer, input any, path string) error {
+	if input == nil || isNilPointer(input) {
 		return nil
 	}
-	result := &pgtype.Date{}
-	_ = result.Set(input)
-	*(**pgtype.Date)(dst) = result
+	target := (**pgtype.Date)(dst)
+	if input == "" {
+		*target = nil
+		return nil
+	}
+	return decodeGeneric(input, reflect.ValueOf(target).Elem(), path)
+}
+
+// parsePGDate does not use Date.Scan, which turns 2024-13-99 into a day in 2025.
+func parsePGDate(target *pgtype.Date, value, path string) error {
+	switch value {
+	case "":
+		*target = pgtype.Date{}
+	case "infinity":
+		*target = pgtype.Date{InfinityModifier: pgtype.Infinity, Valid: true}
+	case "-infinity":
+		*target = pgtype.Date{InfinityModifier: pgtype.NegativeInfinity, Valid: true}
+	default:
+		day, err := time.Parse(time.DateOnly, value)
+		if err != nil {
+			return fmt.Errorf("error decoding '%s': %s", path, err)
+		}
+		*target = pgtype.Date{Time: day, Valid: true}
+	}
 	return nil
 }
 
