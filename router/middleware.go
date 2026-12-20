@@ -4,7 +4,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/netip"
-	"runtime"
+	"runtime/debug"
 	"strings"
 	"sync/atomic"
 
@@ -18,12 +18,17 @@ func recovery() gin.HandlerFunc {
 		defer func() {
 			if recovered := recover(); recovered != nil {
 				s := logger.NewSessionLogger(c)
-				buf := make([]byte, 1024)
-				runtime.Stack(buf, false)
-				s.Errorf("%v\n%s", recovered, buf)
+				s.Errorf("%v\n%s", recovered, debug.Stack())
 				logger.LogPanicWithContext(c, recovered)
+
+				// A panic can quote anything, e.g. an SQL error, so clients only
+				// get to see it outside of release mode, as with errorResp.
+				message := "Server Error"
+				if settings.ServerSettings.RunMode != gin.ReleaseMode {
+					message = fmt.Sprint(recovered)
+				}
 				c.AbortWithStatusJSON(http.StatusInternalServerError, gin.H{
-					"message": fmt.Sprint(recovered),
+					"message": message,
 				})
 			}
 		}()
