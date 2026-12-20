@@ -24,10 +24,29 @@ func RegisterJob(name string, job func(gocron.Scheduler)) {
 // Start starts the scheduler with the jobs registered so far. It does nothing
 // if the scheduler is already running.
 func Start() {
+	scheduler := create()
+	if scheduler == nil {
+		return
+	}
+	// The lock is not held here, as the job functions may register further jobs
+	done := make(map[string]bool)
+	for {
+		name, job, ok := nextJob(done)
+		if !ok {
+			break
+		}
+		done[name] = true
+		job(scheduler)
+	}
+	scheduler.Start()
+}
+
+// create makes a new scheduler the current one, or returns nil if there is one.
+func create() gocron.Scheduler {
 	mu.Lock()
 	defer mu.Unlock()
 	if s != nil {
-		return
+		return nil
 	}
 
 	// gocron recovers a panicking task only if it has a panic listener, without
@@ -38,11 +57,20 @@ func Start() {
 	if err != nil {
 		logger.Fatal(err)
 	}
-	for _, job := range registeredJobs {
-		job(scheduler)
-	}
-	scheduler.Start()
 	s = scheduler
+	return scheduler
+}
+
+// nextJob returns a registered job that is not in done, if there is one.
+func nextJob(done map[string]bool) (name string, job func(gocron.Scheduler), ok bool) {
+	mu.Lock()
+	defer mu.Unlock()
+	for name, job = range registeredJobs {
+		if !done[name] {
+			return name, job, true
+		}
+	}
+	return "", nil, false
 }
 
 // Stop stops the scheduler, waiting for the running jobs (gocron gives up after

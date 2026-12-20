@@ -3,6 +3,7 @@ package queue
 import (
 	"context"
 	"encoding/json"
+	"strings"
 	"testing"
 	"time"
 
@@ -115,6 +116,60 @@ func setRetryBackoff(t *testing.T, backoff time.Duration) {
 	t.Cleanup(func() { retryBackoff = previous })
 }
 
+// Other messages keep the subscription busy, which must not bring the attempts
+// forward, and the rejected message must not hold up the others.
+func TestSubscribeBackoffWhileBusy(t *testing.T) {
+	setRetryBackoff(t, 50*time.Millisecond)
+	q := newTestQueue[int](t, LeftToRight)
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	tasks, err := q.Subscribe(ctx)
+	require.NoError(t, err)
+
+	started := time.Now()
+	require.NoError(t, q.produce(`"text"`))
+	sent := 0
+	for len(deadLetters(t, q)) == 0 {
+		require.Less(t, time.Since(started), 10*time.Second)
+		require.NoError(t, q.Produce(&sent))
+		require.Equal(t, sent, receive(t, tasks), "the others arrive, in order")
+		sent++
+		time.Sleep(5 * time.Millisecond)
+	}
+	assert.GreaterOrEqual(t, time.Since(started), 750*time.Millisecond, "50 + 100 + 200 + 400 ms")
+	assert.Greater(t, sent, 30)
+	assert.Equal(t, []string{`"text"`}, deadLetters(t, q))
+
+	cancel()
+	waitClosed(t, tasks)
+}
+
+// During a rollout there may be more outdated consumers than attempts. They
+// must not use them up before the new one gets its turn.
+func TestSubscribeManyOutdatedConsumers(t *testing.T) {
+	q := newTestQueue[int](t, LeftToRight)
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	for range MaxAttempts + 2 {
+		outdated, err := New[int](q.name, LeftToRight).Subscribe(ctx)
+		require.NoError(t, err)
+		defer waitClosed(t, outdated)
+	}
+	defer cancel()
+	require.NoError(t, q.produce(`"text"`))
+	for range 50 {
+		require.NoError(t, q.notify())
+		time.Sleep(10 * time.Millisecond)
+	}
+	assert.Empty(t, deadLetters(t, q))
+
+	updated, err := New[string](q.name, LeftToRight).Subscribe(ctx)
+	require.NoError(t, err)
+	assert.Equal(t, "text", receive(t, updated))
+	cancel()
+	waitClosed(t, updated)
+}
+
 // Without other work the attempts are spread out, and a consumer that was idle
 // gets its chance at the message as well.
 func TestSubscribeBackoff(t *testing.T) {
@@ -128,9 +183,7 @@ func TestSubscribeBackoff(t *testing.T) {
 	started := time.Now()
 	require.NoError(t, q.produce(`"text"`))
 	require.Eventually(t, func() bool { return len(deadLetters(t, q)) == 1 }, 5*time.Second, 10*time.Millisecond)
-	// The first two attempts may follow each other at once: one when the
-	// subscription starts, one for the notification
-	assert.GreaterOrEqual(t, time.Since(started), 1400*time.Millisecond, "200 + 400 + 800 ms")
+	assert.GreaterOrEqual(t, time.Since(started), 1500*time.Millisecond, "100 + 200 + 400 + 800 ms")
 
 	texts, err := New[string](q.name, LeftToRight).Subscribe(ctx)
 	require.NoError(t, err)
@@ -188,9 +241,10 @@ func TestSubscribeCancelKeepsTasks(t *testing.T) {
 			require.NoError(t, err)
 			require.Eventually(t, func() bool { return q.Len() == 2 }, 3*time.Second, 5*time.Millisecond)
 			cancel()
+			// Reading earlier might still receive the task, which is fine too
+			require.Eventually(t, func() bool { return q.Len() == 3 }, 3*time.Second, 5*time.Millisecond)
 			waitClosed(t, tasks)
 
-			require.Equal(t, int64(3), q.Len())
 			for want := range 3 {
 				var got int
 				require.NoError(t, q.Consume(&got))
@@ -248,6 +302,7 @@ func TestMessageFormat(t *testing.T) {
 	require.Error(t, wrongType.Consume(new([]int)))
 	message, err := redis.RPop(q.listName)
 	require.NoError(t, err)
+	assert.Equal(t, `{"id":2}`, strings.TrimSpace(message), "only white space is added")
 	var old map[string]int
 	require.NoError(t, json.Unmarshal([]byte(message), &old))
 	assert.Equal(t, map[string]int{"id": 2}, old)

@@ -22,6 +22,9 @@ var ctx = context.Background()
 // scanCount is the number of keys Redis looks at per step of a scan
 const scanCount = 1000
 
+// escapeGlob makes Redis take the characters of a pattern literally
+var escapeGlob = strings.NewReplacer(`\`, `\\`, "*", `\*`, "?", `\?`, "[", `\[`, "]", `\]`)
+
 // Init initializes the Redis client
 func Init() {
 	opt, err := options()
@@ -150,10 +153,12 @@ func Del(key ...string) error {
 // are not held up; a key that is created or deleted meanwhile may be missing.
 func Keys(pattern string) ([]string, error) {
 	result := make([]string, 0)
-	iter := rdb.Scan(ctx, 0, buildKey(pattern), scanCount).Iterator()
+	prefix := buildKey("")
+	iter := rdb.Scan(ctx, 0, escapeGlob.Replace(prefix)+pattern, scanCount).Iterator()
 	for iter.Next(ctx) {
-		// Trim prefix
-		result = append(result, iter.Val()[len(settings.RedisSettings.Prefix)+1:])
+		if key, ok := strings.CutPrefix(iter.Val(), prefix); ok {
+			result = append(result, key)
+		}
 	}
 	if err := iter.Err(); err != nil {
 		return nil, err
