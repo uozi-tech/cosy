@@ -15,6 +15,9 @@ import (
 var rdb *redis.Client
 var ctx = context.Background()
 
+// scanCount is the number of keys Redis looks at per step of a scan
+const scanCount = 1000
+
 // Init initializes the Redis client
 func Init() {
 	rdb = redis.NewClient(&redis.Options{
@@ -72,14 +75,27 @@ func SetEx(key string, value any, exp time.Duration) error {
 	return rdb.SetEx(ctx, buildKey(key), value, exp).Err()
 }
 
-// SetNx sets a key with a value and expiration if the key does not exist
-func SetNx(key string, value any, exp time.Duration) error {
-	return rdb.SetNX(ctx, buildKey(key), value, exp).Err()
+// SetNx sets a key with a value and expiration if the key does not exist. The
+// result tells whether it was set, false meaning that the key exists.
+func SetNx(key string, value any, exp time.Duration) (bool, error) {
+	return rdb.SetNX(ctx, buildKey(key), value, exp).Result()
 }
 
-// TTL gets the time to live of a key
+// TTL gets the time to live of a key: -1 if it never expires, -2 if it does not
+// exist. It logs an error and returns 0 if Redis cannot tell; use TTLWithError
+// to handle that case.
 func TTL(key string) time.Duration {
-	return rdb.TTL(ctx, buildKey(key)).Val()
+	ttl, err := TTLWithError(key)
+	if err != nil {
+		logger.Errorf("redis: ttl: %v", err)
+	}
+	return ttl
+}
+
+// TTLWithError gets the time to live of a key like TTL, or the reason why it
+// cannot.
+func TTLWithError(key string) (time.Duration, error) {
+	return rdb.TTL(ctx, buildKey(key)).Result()
 }
 
 // Expire expires a key
@@ -89,23 +105,27 @@ func Expire(key string, exp time.Duration) error {
 
 // Del deletes keys
 func Del(key ...string) error {
-	for i := range key {
-		key[i] = buildKey(key[i])
-	}
-	return rdb.Del(ctx, key...).Err()
+	// the slice belongs to the caller, do not write into it
+	keys := lo.Map(key, func(item string, _ int) string {
+		return buildKey(item)
+	})
+	return rdb.Del(ctx, keys...).Err()
 }
 
-// Keys gets keys by pattern
+// Keys gets keys by pattern. It scans the keyspace in steps, so other clients
+// are not held up; a key that is created or deleted meanwhile may be missing.
 func Keys(pattern string) ([]string, error) {
-	result, err := rdb.Keys(ctx, buildKey(pattern)).Result()
-	if err != nil {
+	result := make([]string, 0)
+	iter := rdb.Scan(ctx, 0, buildKey(pattern), scanCount).Iterator()
+	for iter.Next(ctx) {
+		// Trim prefix
+		result = append(result, iter.Val()[len(settings.RedisSettings.Prefix)+1:])
+	}
+	if err := iter.Err(); err != nil {
 		return nil, err
 	}
-	// Trim prefix
-	result = lo.Map(result, func(item string, index int) string {
-		return item[len(settings.RedisSettings.Prefix)+1:]
-	})
-	return result, nil
+	// a scan may return a key more than once
+	return lo.Uniq(result), nil
 }
 
 // Exists checks if a key exists
