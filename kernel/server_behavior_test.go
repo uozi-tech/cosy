@@ -13,9 +13,11 @@ import (
 	"math/big"
 	"net"
 	"net/http"
+	"path/filepath"
 	"testing"
 	"time"
 
+	"github.com/quic-go/quic-go/http3"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"github.com/uozi-tech/cosy/logger"
@@ -66,6 +68,13 @@ func shutdown(t *testing.T, factory *ServerFactory, budget time.Duration) error 
 	ctx, cancel := context.WithTimeout(context.Background(), budget)
 	defer cancel()
 	return factory.Shutdown(ctx)
+}
+
+func newH3Client(t *testing.T) *http.Client {
+	t.Helper()
+	transport := &http3.Transport{TLSClientConfig: &tls.Config{InsecureSkipVerify: true}}
+	t.Cleanup(func() { _ = transport.Close() })
+	return &http.Client{Transport: transport, Timeout: 10 * time.Second}
 }
 
 func TestSlowHeadersAreCutOff(t *testing.T) {
@@ -162,4 +171,123 @@ func TestConstructorsLeaveTheTLSConfigAlone(t *testing.T) {
 	NewHTTP3Server(tlsConfig)
 	NewHTTPSServer(tlsConfig)
 	assert.Empty(t, tlsConfig.NextProtos)
+}
+
+func TestStartReportsATakenHTTP3Port(t *testing.T) {
+	useHTTPS(t, true, true)
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	require.NoError(t, err)
+	defer listener.Close()
+	taken, err := net.ListenUDP("udp", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1), Port: listener.Addr().(*net.TCPAddr).Port})
+	require.NoError(t, err)
+	defer taken.Close()
+
+	factory := NewServerFactory(mockHandler(), selfSignedTLSConfig(t))
+	require.NoError(t, factory.Initialize())
+	err = factory.Start(context.Background(), listener)
+	assert.ErrorContains(t, err, "HTTP/3")
+	assert.False(t, factory.IsRunning())
+}
+
+func TestHTTP3(t *testing.T) {
+	useHTTPS(t, true, true)
+	entered := make(chan struct{})
+	mux := http.NewServeMux()
+	mux.Handle("/", mockHandler())
+	mux.HandleFunc("/slow", func(w http.ResponseWriter, r *http.Request) {
+		close(entered)
+		time.Sleep(500 * time.Millisecond)
+		_, _ = io.WriteString(w, "done")
+	})
+	factory, listener, err := startFactory(t, "tcp", "127.0.0.1:0", mux, selfSignedTLSConfig(t))
+	require.NoError(t, err)
+	url := "https://" + listener.Addr().String()
+
+	t.Run("is announced to the other protocols", func(t *testing.T) {
+		client := &http.Client{Transport: &http.Transport{
+			TLSClientConfig: &tls.Config{InsecureSkipVerify: true}, ForceAttemptHTTP2: true,
+		}}
+		defer client.CloseIdleConnections()
+		response, err := client.Get(url)
+		require.NoError(t, err)
+		defer response.Body.Close()
+		assert.Equal(t, 2, response.ProtoMajor)
+		assert.Contains(t, response.Header.Get("Alt-Svc"), fmt.Sprintf(`h3=":%d"`, listener.Addr().(*net.TCPAddr).Port))
+	})
+
+	t.Run("drains on shutdown", func(t *testing.T) {
+		client := newH3Client(t)
+		type result struct {
+			body string
+			err  error
+		}
+		results := make(chan result, 1)
+		go func() {
+			response, err := client.Get(url + "/slow")
+			if err != nil {
+				results <- result{err: err}
+				return
+			}
+			defer response.Body.Close()
+			body, err := io.ReadAll(response.Body)
+			results <- result{string(body), err}
+		}()
+		<-entered
+		assert.NoError(t, shutdown(t, factory, 5*time.Second))
+		assert.Equal(t, result{body: "done"}, <-results)
+
+		// The port is free again once Shutdown has returned.
+		conn, err := net.ListenPacket("udp", listener.Addr().String())
+		require.NoError(t, err)
+		_ = conn.Close()
+	})
+}
+
+func TestHTTP3ShutdownKeepsToTheBudget(t *testing.T) {
+	useHTTPS(t, true, true)
+	entered, release := make(chan struct{}), make(chan struct{})
+	t.Cleanup(func() { close(release) })
+	handler := http.HandlerFunc(func(http.ResponseWriter, *http.Request) {
+		close(entered)
+		<-release
+	})
+	factory, listener, err := startFactory(t, "tcp", "127.0.0.1:0", handler, selfSignedTLSConfig(t))
+	require.NoError(t, err)
+
+	client := newH3Client(t)
+	go func() {
+		if response, err := client.Get("https://" + listener.Addr().String()); err == nil {
+			_ = response.Body.Close()
+		}
+	}()
+	<-entered
+
+	start := time.Now()
+	assert.ErrorIs(t, shutdown(t, factory, 500*time.Millisecond), context.DeadlineExceeded)
+	assert.Less(t, time.Since(start), 3*time.Second)
+}
+
+func TestUnixSocket(t *testing.T) {
+	t.Run("serves HTTP", func(t *testing.T) {
+		useServerSettings(t, func(s *settings.Server) { s.EnableHTTPS = false })
+		path := filepath.Join(t.TempDir(), "s")
+		factory, _, err := startFactory(t, "unix", path, mockHandler(), nil)
+		require.NoError(t, err)
+
+		client := &http.Client{Transport: &http.Transport{DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
+			return new(net.Dialer).DialContext(ctx, "unix", path)
+		}}}
+		response, err := client.Get("http://unix/")
+		require.NoError(t, err)
+		_ = response.Body.Close()
+		assert.Equal(t, http.StatusOK, response.StatusCode)
+		client.CloseIdleConnections()
+		assert.NoError(t, shutdown(t, factory, time.Second))
+	})
+
+	t.Run("cannot serve HTTP/3", func(t *testing.T) {
+		useHTTPS(t, true, true)
+		_, _, err := startFactory(t, "unix", filepath.Join(t.TempDir(), "s"), mockHandler(), selfSignedTLSConfig(t))
+		assert.ErrorContains(t, err, "TCP")
+	})
 }

@@ -8,7 +8,6 @@ import (
 	"net/http"
 	"strings"
 	"sync"
-	"time"
 
 	"github.com/uozi-tech/cosy/logger"
 	"github.com/uozi-tech/cosy/settings"
@@ -21,6 +20,7 @@ type ServerFactory struct {
 	tlsConfig *tls.Config
 	mu        sync.RWMutex
 	running   bool
+	failed    <-chan error
 }
 
 // NewServerFactory creates a new server factory
@@ -113,7 +113,8 @@ func (sf *ServerFactory) getEnabledProtocols() []string {
 	return protocols
 }
 
-// Start starts all configured servers with priority and fallback
+// Start starts all configured servers in order of priority. If one of them
+// fails to start, it shuts down the others and returns the error.
 func (sf *ServerFactory) Start(ctx context.Context, listener net.Listener) error {
 	sf.mu.Lock()
 	defer sf.mu.Unlock()
@@ -126,11 +127,13 @@ func (sf *ServerFactory) Start(ctx context.Context, listener net.Listener) error
 		return fmt.Errorf("no servers initialized")
 	}
 
-	// Start servers with priority
-	if err := sf.startServersWithPriority(ctx, listener); err != nil {
+	// Initialize created them in priority order: h3 -> h2 -> h1
+	failed, err := startServers(ctx, sf.servers, listener, sf.manager.handler)
+	if err != nil {
 		return fmt.Errorf("failed to start servers: %w", err)
 	}
 
+	sf.failed = failed
 	sf.running = true
 
 	// Print final server status
@@ -138,59 +141,12 @@ func (sf *ServerFactory) Start(ctx context.Context, listener net.Listener) error
 	return nil
 }
 
-// startServersWithPriority starts servers with fixed priority order
-func (sf *ServerFactory) startServersWithPriority(ctx context.Context, listener net.Listener) error {
-	// Check if context is already cancelled
-	select {
-	case <-ctx.Done():
-		return ctx.Err()
-	default:
-	}
-
-	// Fixed priority: h3 -> h2 -> h1
-	priority := []string{ProtocolH3, ProtocolH2, ProtocolH1}
-
-	// Create a map of protocol to server for quick lookup
-	serverMap := make(map[string]Server)
-	for _, server := range sf.servers {
-		serverMap[server.Protocol()] = server
-	}
-
-	// Start servers in priority order
-	for _, protocol := range priority {
-		if server, exists := serverMap[protocol]; exists {
-			// Check context before starting each server
-			select {
-			case <-ctx.Done():
-				return ctx.Err()
-			default:
-			}
-
-			go func(srv Server, proto string) {
-				if err := srv.Start(ctx, listener, sf.manager.handler); err != nil {
-					// Only log error if it's not due to context cancellation
-					select {
-					case <-ctx.Done():
-						// Context was cancelled, this is expected during shutdown
-						return
-					default:
-						logger.Errorf("Failed to start %s server: %v", proto, err)
-					}
-				}
-			}(server, protocol)
-
-			// Small delay between server starts to avoid port conflicts
-			// But check context during the delay
-			select {
-			case <-time.After(100 * time.Millisecond):
-				// Continue to next server
-			case <-ctx.Done():
-				return ctx.Err()
-			}
-		}
-	}
-
-	return nil
+// Failed receives the error of a server that stops by itself after Start has
+// returned. The others go on serving until Shutdown.
+func (sf *ServerFactory) Failed() <-chan error {
+	sf.mu.RLock()
+	defer sf.mu.RUnlock()
+	return sf.failed
 }
 
 // logServerStatus logs the final server status with supported protocols and ports
@@ -213,20 +169,15 @@ func (sf *ServerFactory) Shutdown(ctx context.Context) error {
 		return nil
 	}
 
-	var lastErr error
-	for _, server := range sf.servers {
-		if err := server.Shutdown(ctx); err != nil {
-			lastErr = err
-		}
-	}
+	err := shutdownServers(ctx, sf.servers)
 
 	sf.running = false
 
-	if lastErr == nil {
+	if err == nil {
 		logger.Info("Server shutdown completed")
 	}
 
-	return lastErr
+	return err
 }
 
 // IsRunning returns whether the servers are currently running
