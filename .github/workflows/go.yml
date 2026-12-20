@@ -84,6 +84,16 @@ jobs:
         run: |
           go test -coverprofile=coverage.out ./...
 
+      # ./... compiles neither the other settings formats nor the other id types
+      - name: Run tests behind build tags
+        run: |
+          for tag in yaml_settings toml_settings json_settings; do
+            go test -tags "$tag" ./settings
+          done
+          for tag in uuid cuid2 sonyflake_str; do
+            go test -tags "$tag" . ./model
+          done
+
       - name: Display test coverage
         run: go tool cover -func=coverage.out
 
