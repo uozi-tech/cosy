@@ -8,6 +8,7 @@ import (
 	"io"
 	"net/http"
 	"regexp"
+	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -190,6 +191,59 @@ func (c *Client) UpdateIndex(project, logstore string, index Index) error {
 	}
 	_, err := c.do("PUT", project, logstore, fmt.Sprintf("/logstores/%s/index", logstore), h, body)
 	return err
+}
+
+// AddIndexKeys adds the field indexes of keys that the index of a LogStore does
+// not have yet and returns their names. Everything else in the index is sent
+// back as it was read, settings this package does not know included.
+func (c *Client) AddIndexKeys(project, logstore string, keys map[string]IndexKey) ([]string, error) {
+	uri := fmt.Sprintf("/logstores/%s/index", logstore)
+	data, err := c.do("GET", project, logstore, uri, nil, nil)
+	if err != nil {
+		return nil, err
+	}
+	var index, current map[string]json.RawMessage
+	if err := json.Unmarshal(data, &index); err != nil {
+		return nil, fmt.Errorf("sls: decode index: %w", err)
+	}
+	if raw, ok := index["keys"]; ok {
+		if err := json.Unmarshal(raw, &current); err != nil {
+			return nil, fmt.Errorf("sls: decode index keys: %w", err)
+		}
+	}
+	// Either can be missing or null.
+	if index == nil {
+		index = make(map[string]json.RawMessage)
+	}
+	if current == nil {
+		current = make(map[string]json.RawMessage)
+	}
+
+	var added []string
+	for name, key := range keys {
+		if _, ok := current[name]; !ok {
+			current[name], _ = json.Marshal(key)
+			added = append(added, name)
+		}
+	}
+	if len(added) == 0 {
+		return nil, nil
+	}
+	sort.Strings(added)
+	index["keys"], _ = json.Marshal(current)
+	// These are in the answer only, not parameters of UpdateIndex.
+	for _, field := range []string{"index_mode", "lastModifyTime", "storage"} {
+		delete(index, field)
+	}
+	body, err := json.Marshal(index)
+	if err != nil {
+		return nil, fmt.Errorf("sls: encode index: %w", err)
+	}
+	_, err = c.do("PUT", project, logstore, uri, map[string]string{"Content-Type": "application/json"}, body)
+	if err != nil {
+		return nil, err
+	}
+	return added, nil
 }
 
 // ---------- Data API ----------
