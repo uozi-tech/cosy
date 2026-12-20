@@ -159,3 +159,22 @@ func TestSyncDoesNotWaitForAnSLSThatDoesNotAnswer(t *testing.T) {
 		t.Errorf("the loss is not on the console: %s", console())
 	}
 }
+
+// The producer reports a full queue every few seconds; a line for each log
+// would be one more burden in the moment there are too many already.
+func TestAFullQueueIsNotReportedPerLog(t *testing.T) {
+	_, srv := captureRemotes(t)
+	console := captureConsole(t)
+	configureRemotes(t, srv, true, false)
+	settleAudits(t)
+	slsSendLog = func(*sls.Producer, string, string, string, string, *sls.Log) error { return sls.ErrQueueFull }
+
+	Info("application line")
+	router := gin.New()
+	router.Use(AuditMiddleware(nil))
+	router.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, "/", nil))
+	settleAudits(t)
+	if out := console(); strings.Count(out, "\n") != 1 || !strings.Contains(out, "application line") {
+		t.Errorf("console: %s", out)
+	}
+}
