@@ -132,7 +132,7 @@ logger.SetAuditMaskRules(logger.AuditMaskRules{})
 - JSON 字符串里其他格式的文本，例如 XML 元素、YAML、命令行参数 `--password x`、`Authorization: Bearer x`，以及 URL 里的 `user:password@host`
 
 ::: warning 从 v1.37 及更早版本升级
-- 名称里含 `token` 的普通字段也会被遮盖，例如 `max_tokens`、`token_count`。需要保留的请加入 `Exclude`
+- 名称里含 `token`、`credential` 等词的普通字段也会被遮盖，例如 `max_tokens`、`token_count`、`credential_id`。需要保留的请加入 `Exclude`
 - 纯文本、XML、HTML、GraphQL 原文等类型的请求体和响应体不再记录，需要的请加入 `BodyTypes`
 - 已在 `logMapHandler` 中自行脱敏的项目不需要改动，处理器照常运行，只是拿到的值已经遮盖。依赖原始值的处理器（例如从 `logMap["req_header"]` 里解析令牌）请改为从 `c` 读取，`c.GetHeader` 返回的仍是原值
 :::
