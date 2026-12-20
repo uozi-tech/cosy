@@ -16,13 +16,9 @@ var AppSettings = &App{
 	PageSize: 20,
 }
 
-// EffectivePageSize returns the page size to use for the one a client asked
-// for, 0 meaning none: PageSize by default, at most MaxPageSize. A negative
-// size asks for everything and gets as much as one page may hold.
+// EffectivePageSize limits the page size a client asked for to MaxPageSize. A
+// negative size asks for everything and gets as much as one page may hold.
 func (a *App) EffectivePageSize(requested int) int {
-	if requested == 0 {
-		return a.PageSize
-	}
 	if a.MaxPageSize < 0 {
 		return requested
 	}

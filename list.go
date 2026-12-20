@@ -33,7 +33,10 @@ type ListService[T any] struct {
 // GetPagingParams get paging params
 func GetPagingParams(c *gin.Context) (page, offset, pageSize int) {
 	page = max(cast.ToInt(c.Query("page")), 1)
-	pageSize = settings.AppSettings.EffectivePageSize(cast.ToInt(c.Query("page_size")))
+	pageSize = settings.AppSettings.PageSize
+	if requested := c.Query("page_size"); requested != "" {
+		pageSize = settings.AppSettings.EffectivePageSize(cast.ToInt(requested))
+	}
 	if pageSize > 0 {
 		// beyond the last page either way, but the product must not overflow
 		offset = min(page-1, math.MaxInt/pageSize) * pageSize

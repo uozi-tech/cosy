@@ -5,6 +5,8 @@
 
 表单验证失败时接口返回 `406`，后续的钩子和回调函数都不会执行。
 
+回调函数里的响应在提交事务之前就已发出，所以使用 `WithTransaction()` 时，提交失败只会记录日志，无法再改变响应。
+
 ```go
 func MyCustomHandler(c *gin.Context) {
    cosy.Core[model.User](c).

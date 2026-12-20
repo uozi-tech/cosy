@@ -158,9 +158,9 @@ func dropKeysWithoutRule(payload, rules map[string]any) {
 	}
 }
 
-// maxBatchIDs is the number of parameters PostgreSQL and MySQL accept in one
-// statement; a batch with more ids cannot be executed anyway.
-const maxBatchIDs = 65535
+// maxBatchIDs stays below the 65535 parameters PostgreSQL and MySQL accept in
+// one statement, with room for the values and scopes next to the ids.
+const maxBatchIDs = 65000
 
 // batchIDsTooMany is reported as the rule that was violated, like the rules
 // of other fields.

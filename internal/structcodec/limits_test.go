@@ -26,11 +26,17 @@ func TestDecodeReportsALimitedNumberOfErrors(t *testing.T) {
 		"nested": &struct {
 			Values [][]string `json:"values"`
 		}{},
+		"nested, few each": &struct {
+			Values [][]string `json:"values"`
+		}{},
 	} {
 		t.Run(name, func(t *testing.T) {
 			input := any(broken)
-			if name == "nested" {
+			switch name {
+			case "nested":
 				input = []any{broken, broken, broken}
+			case "nested, few each":
+				input = []any{broken[:15], broken[:15], broken[:15], broken[:15]}
 			}
 			err := Decode(map[string]any{"values": input}, target)
 			require.Error(t, err)

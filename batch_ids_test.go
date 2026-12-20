@@ -29,9 +29,9 @@ func TestValidateBatchUpdateChecksIDs(t *testing.T) {
 		"boolean":           {`[true]`, false},
 		"null in the array": {`["1",null]`, false},
 		"as many as a statement can bind": {
-			`[1` + strings.Repeat(",1", 65534) + `]`, true},
+			`[1` + strings.Repeat(",1", 64999) + `]`, true},
 		"more than a statement can bind": {
-			`[1` + strings.Repeat(",1", 65535) + `]`, false},
+			`[1` + strings.Repeat(",1", 65000) + `]`, false},
 	} {
 		t.Run(name, func(t *testing.T) {
 			context, _ := newJSONTestContext(t, http.MethodPut, "/models", `{"ids":`+tt.ids+`,"data":{"name":"x"}}`)
@@ -62,7 +62,7 @@ func TestBatchModifyRejectsBrokenIDsCheaply(t *testing.T) {
 }
 
 func TestBatchDestroyAndRecoverLimitIDs(t *testing.T) {
-	body := `{"ids":["1"` + strings.Repeat(`,"1"`, 65535) + `]}`
+	body := `{"ids":["1"` + strings.Repeat(`,"1"`, 65000) + `]}`
 	for name, run := range map[string]func(*Ctx[validationContractModel]){
 		"destroy": (*Ctx[validationContractModel]).BatchDestroy,
 		"recover": (*Ctx[validationContractModel]).BatchRecover,

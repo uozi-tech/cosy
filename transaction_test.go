@@ -35,6 +35,8 @@ func TestWithTransactionReleasesTheConnection(t *testing.T) {
 		type core = Ctx[TxItem]
 		respond := func(ctx *core) { ctx.JSON(http.StatusOK, gin.H{"message": "ok"}) }
 		create := gin.H{"name": "x"}
+		var cancelRequest context.CancelFunc
+		var inUse int
 		tests := []struct {
 			name      string
 			body      gin.H
@@ -80,6 +82,21 @@ func TestWithTransactionReleasesTheConnection(t *testing.T) {
 					respond(ctx)
 				})
 			}, http.StatusOK, false},
+			{"with the transaction begun twice", create, func(ctx *core) { ctx.WithTransaction().Create() }, http.StatusOK, true},
+			{"hook brings its own transaction", create, func(ctx *core) {
+				ctx.BeforeExecuteHook(func(ctx *core) { ctx.Tx = model.UseDB(ctx.Context).Begin() }).Create()
+			}, http.StatusOK, true},
+			{"hook brings its own transaction and aborts", create, func(ctx *core) {
+				ctx.BeforeExecuteHook(func(ctx *core) { ctx.Tx = model.UseDB(ctx.Context).Begin() }).
+					ExecutedHook(func(ctx *core) { ctx.AbortWithError(NewError(1, "no")) }).Create()
+			}, http.StatusInternalServerError, false},
+			{"the request is canceled before the commit", create, func(ctx *core) {
+				ctx.ExecutedHook(func(ctx *core) {
+					cancelRequest()
+					// until the driver has rolled back
+					assert.Eventually(t, func() bool { return pool.Stats().InUse <= inUse }, time.Second, time.Millisecond)
+				}).Create()
+			}, http.StatusInternalServerError, false},
 			{"get", nil, (*core).Get, http.StatusOK, false},
 			{"get panics", nil, func(ctx *core) { ctx.ExecutedHook(func(*core) { panic("boom") }).Get() },
 				http.StatusInternalServerError, false},
@@ -98,13 +115,14 @@ func TestWithTransactionReleasesTheConnection(t *testing.T) {
 		for _, tt := range tests {
 			t.Run(tt.name, func(t *testing.T) {
 				require.NoError(t, db.Unscoped().Delete(&TxItem{}, "name = ?", "x").Error)
-				inUse := pool.Stats().InUse
+				inUse = pool.Stats().InUse
 				handle = tt.handle
 
 				// Queries do not end with the request by default. Here they do, so
 				// that a leaked transaction cannot block the cleanup of the sandbox.
 				ctx, cancel := context.WithCancel(t.Context())
 				defer cancel()
+				cancelRequest = cancel
 				body, err := json.Marshal(tt.body)
 				require.NoError(t, err)
 				recorder := httptest.NewRecorder()
@@ -118,6 +136,34 @@ func TestWithTransactionReleasesTheConnection(t *testing.T) {
 				assert.Eventually(t, func() bool { return pool.Stats().InUse <= inUse }, time.Second, time.Millisecond,
 					"the connection was not returned")
 			})
+		}
+	})
+}
+
+func TestWithTransactionFromAHook(t *testing.T) {
+	sandbox.NewInstance("app.ini", "pgsql").RegisterModels(TxItem{}).Run(func(instance *sandbox.Instance) {
+		db := model.UseDB(context.Background())
+		pool, err := db.DB()
+		require.NoError(t, err)
+		var fail bool
+		router.GetEngine().POST("/tx_items", func(c *gin.Context) {
+			Core[TxItem](c).SetValidRules(gin.H{"name": "required"}).
+				BeforeDecodeHook(func(ctx *Ctx[TxItem]) { ctx.WithTransaction() }).
+				ExecutedHook(func(ctx *Ctx[TxItem]) {
+					if fail {
+						ctx.AbortWithError(NewError(1, "no"))
+					}
+				}).Create()
+		})
+
+		for _, fail = range []bool{false, true} {
+			inUse := pool.Stats().InUse
+			_, err := instance.GetClient().Post("/tx_items", gin.H{"name": "x"})
+			require.NoError(t, err)
+			assert.LessOrEqual(t, pool.Stats().InUse, inUse)
+			var count int64
+			require.NoError(t, db.Model(&TxItem{}).Count(&count).Error)
+			assert.EqualValues(t, 1, count, "only the first one was committed")
 		}
 	})
 }

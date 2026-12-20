@@ -27,9 +27,9 @@ func TestGetPagingParams(t *testing.T) {
 	for query, want := range map[string][3]int{ // page, offset, page size
 		"":                                {1, 0, defaultSize},
 		"page=3&page_size=10":             {3, 20, 10},
-		"page=0&page_size=0":              {1, 0, defaultSize},
+		"page=0&page_size=0":              {1, 0, 0},
 		"page=-2&page_size=10":            {1, 0, 10},
-		"page=x&page_size=x":              {1, 0, defaultSize},
+		"page=x&page_size=x":              {1, 0, 0},
 		"page_size=-1":                    {1, 0, 100},
 		"page=2&page_size=101":            {2, 100, 100},
 		"page=2&page_size=99999999999999": {2, 100, 100},
@@ -66,6 +66,7 @@ func TestPagingListCapsThePageSize(t *testing.T) {
 			pagination model.Pagination
 		}{
 			"":                                       {1, model.Pagination{Total: 3, PerPage: 1, CurrentPage: 1, TotalPages: 3}},
+			"?page_size=0":                           {0, model.Pagination{Total: 3, PerPage: 0, CurrentPage: 1, TotalPages: 1}},
 			"?page_size=-1":                          {2, model.Pagination{Total: 3, PerPage: 2, CurrentPage: 1, TotalPages: 2}},
 			"?page_size=50&page=2":                   {1, model.Pagination{Total: 3, PerPage: 2, CurrentPage: 2, TotalPages: 2}},
 			"?page=-1":                               {1, model.Pagination{Total: 3, PerPage: 1, CurrentPage: 1, TotalPages: 3}},
