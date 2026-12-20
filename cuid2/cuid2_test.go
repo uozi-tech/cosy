@@ -1,6 +1,7 @@
 package cuid2
 
 import (
+	"strings"
 	"sync"
 	"testing"
 
@@ -92,6 +93,9 @@ func TestIsCuid(t *testing.T) {
 	assert.False(t, IsCuid("Aabc"))
 	assert.False(t, IsCuid("a_bc"))
 	assert.False(t, IsCuid("aABC"))
+	assert.False(t, IsCuid("012"), "the first character is a letter")
+	assert.False(t, IsCuid(strings.Repeat("a", MaxLength+1)))
+	assert.True(t, IsCuid("admin"), "only the format is checked")
 }
 
 func BenchmarkGenerate(b *testing.B) {
