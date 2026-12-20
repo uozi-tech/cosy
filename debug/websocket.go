@@ -76,10 +76,15 @@ type WSFilter struct {
 	MinMemoryUsage uint64  `json:"min_memory_usage,omitempty"`
 }
 
-// HandleWebSocket handles WebSocket connections
+// HandleWebSocket handles WebSocket connections. Of the browsers it accepts only
+// pages of the same origin, use WithOriginPatterns to let others in.
 func HandleWebSocket(c *gin.Context) {
+	serveWebSocket(c, nil)
+}
+
+func serveWebSocket(c *gin.Context, originPatterns []string) {
 	conn, err := websocket.Accept(c.Writer, c.Request, &websocket.AcceptOptions{
-		InsecureSkipVerify: true, // Production environment should check origin
+		OriginPatterns: originPatterns,
 	})
 	if err != nil {
 		log.Printf("WebSocket upgrade error: %v", err)

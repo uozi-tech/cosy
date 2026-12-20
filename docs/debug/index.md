@@ -57,6 +57,20 @@ func InitRouter() {
 debug.InitRouter(debugGroup, debug.WithReleaseMode())
 ```
 
+#### WebSocket 的来源限制
+
+自 `v1.38.0` 起，`GET /debug/ws` 只接受同源页面发起的连接，其他来源返回 403。不带 `Origin` 请求头的非浏览器客户端不受影响。
+
+需要从其他域名的页面连接时，用 `debug.WithOriginPatterns` 列出允许的来源：
+
+```go
+debug.InitRouter(debugGroup, debug.WithOriginPatterns("admin.example.com", "https://*.example.org"))
+```
+
+规则不含协议时只匹配主机（含端口），含 `://` 时匹配「协议://主机」，`*` 为通配符。请不要使用能匹配任意来源的规则，否则任何网页都可以借用访问者的登录状态读取调试数据。
+
+同源的判断依据是 `Origin` 与请求的 `Host` 相同。如果反向代理或前端开发服务器改写了 `Host`，Web UI 会一直显示「未连接」，数据改为每 30 秒刷新一次。此时请让代理保留原始的 `Host`（Nginx 中为 `proxy_set_header Host $http_host;`），或者把页面的来源加入上面的列表。
+
 ### 2. 访问 Web UI
 
 启动应用后，您可以通过以下地址访问调试界面：

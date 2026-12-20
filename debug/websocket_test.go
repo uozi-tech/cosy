@@ -19,7 +19,7 @@ import (
 )
 
 // startDebugServer serves the debug routes with a monitor hub of its own.
-func startDebugServer(t *testing.T) (*MonitorHub, *httptest.Server) {
+func startDebugServer(t *testing.T, opts ...RouterOption) (*MonitorHub, *httptest.Server) {
 	t.Helper()
 	gin.SetMode(gin.TestMode)
 
@@ -28,7 +28,7 @@ func startDebugServer(t *testing.T) (*MonitorHub, *httptest.Server) {
 	hub := globalMonitorHub
 
 	engine := gin.New()
-	InitRouter(engine.Group("/"))
+	InitRouter(engine.Group("/"), opts...)
 	server := httptest.NewServer(engine)
 	t.Cleanup(func() {
 		for _, conn := range hub.GetWSConnections() {
@@ -43,7 +43,7 @@ func startDebugServer(t *testing.T) (*MonitorHub, *httptest.Server) {
 func dialDebug(t *testing.T, server *httptest.Server) *websocket.Conn {
 	t.Helper()
 	conn, _, err := websocket.Dial(t.Context(), server.URL+"/debug/ws", &websocket.DialOptions{
-		HTTPHeader: http.Header{"Origin": {"http://elsewhere.example"}, "User-Agent": {"cosy-test"}},
+		HTTPHeader: http.Header{"Origin": {server.URL}, "User-Agent": {"cosy-test"}},
 	})
 	require.NoError(t, err)
 	conn.SetReadLimit(-1)
@@ -70,6 +70,42 @@ func receive(t *testing.T, conn *websocket.Conn) WSMessage {
 	var message WSMessage
 	require.NoError(t, wsjson.Read(ctx, conn, &message))
 	return message
+}
+
+func TestWebSocket_ChecksTheOrigin(t *testing.T) {
+	const own = "own origin"
+	for name, tt := range map[string]struct {
+		patterns []string
+		origin   string
+		want     int
+	}{
+		"same origin":               {nil, own, http.StatusSwitchingProtocols},
+		"no browser":                {nil, "", http.StatusSwitchingProtocols},
+		"other site":                {nil, "https://elsewhere.example", http.StatusForbidden},
+		"opaque":                    {nil, "null", http.StatusForbidden},
+		"allowed host":              {[]string{"elsewhere.example"}, "https://elsewhere.example", http.StatusSwitchingProtocols},
+		"allowed origin":            {[]string{"https://*.example"}, "https://elsewhere.example", http.StatusSwitchingProtocols},
+		"allowed with other scheme": {[]string{"https://elsewhere.example"}, "http://elsewhere.example", http.StatusForbidden},
+		"same origin with patterns": {[]string{"elsewhere.example"}, own, http.StatusSwitchingProtocols},
+		"not the allowed one":       {[]string{"elsewhere.example"}, "https://evil.example", http.StatusForbidden},
+	} {
+		t.Run(name, func(t *testing.T) {
+			_, server := startDebugServer(t, WithOriginPatterns(tt.patterns...))
+			header := http.Header{}
+			if tt.origin == own {
+				header.Set("Origin", server.URL)
+			} else if tt.origin != "" {
+				header.Set("Origin", tt.origin)
+			}
+
+			conn, resp, err := websocket.Dial(t.Context(), server.URL+"/debug/ws", &websocket.DialOptions{HTTPHeader: header})
+			if err == nil {
+				defer conn.CloseNow()
+			}
+			require.NotNil(t, resp)
+			assert.Equal(t, tt.want, resp.StatusCode)
+		})
+	}
 }
 
 func TestWebSocket_SendsWhatTheClientSubscribedTo(t *testing.T) {

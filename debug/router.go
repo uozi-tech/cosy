@@ -10,7 +10,8 @@ import (
 type RouterOption func(*routerOptions)
 
 type routerOptions struct {
-	releaseMode bool
+	releaseMode    bool
+	originPatterns []string
 }
 
 // WithReleaseMode registers the debug routes in release mode as well. They show
@@ -19,6 +20,15 @@ type routerOptions struct {
 func WithReleaseMode() RouterOption {
 	return func(o *routerOptions) {
 		o.releaseMode = true
+	}
+}
+
+// WithOriginPatterns lets pages of other origins connect to the WebSocket, for
+// example "admin.example.com" or "https://*.example.com". The syntax is the one
+// of websocket.AcceptOptions.OriginPatterns. The own origin is always allowed.
+func WithOriginPatterns(patterns ...string) RouterOption {
+	return func(o *routerOptions) {
+		o.originPatterns = append(o.originPatterns, patterns...)
 	}
 }
 
@@ -61,7 +71,9 @@ func InitRouter(group *gin.RouterGroup, opts ...RouterOption) {
 		g.POST("/requests/search", handleRequestSearch)
 
 		// Real-time monitoring
-		g.GET("/ws", HandleWebSocket)
+		g.GET("/ws", func(c *gin.Context) {
+			serveWebSocket(c, options.originPatterns)
+		})
 		g.GET("/stats", handleMonitorStats)
 		g.GET("/connections", handleWSConnections)
 
