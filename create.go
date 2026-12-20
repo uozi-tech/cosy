@@ -9,7 +9,7 @@ import (
 
 func (c *Ctx[T]) Create() {
 	NewProcessChain(c).
-		SetPrepare(func (ctx *Ctx[T]) {
+		SetPrepare(func(ctx *Ctx[T]) {
 			createHook[T]()(ctx)
 			prepareHook(ctx)
 		}).
@@ -23,9 +23,8 @@ func (c *Ctx[T]) Create() {
 		}).
 		SetBeforeDecode(beforeDecodeHook).
 		SetDecode(func(ctx *Ctx[T]) {
-			err := map2struct.WeakDecode(c.Payload, &c.Model)
-			if err != nil {
-				ctx.AbortWithError(err)
+			if err := map2struct.WeakDecode(c.Payload, &c.Model); err != nil {
+				ctx.abortDecodeError(err)
 				return
 			}
 		}).

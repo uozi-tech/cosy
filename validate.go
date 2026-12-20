@@ -1,6 +1,7 @@
 package cosy
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
@@ -99,15 +100,31 @@ type ValidError struct {
 	Message string
 }
 
-func (c *Ctx[T]) validate() (errs gin.H) {
+func (c *Ctx[T]) bindPayload() error {
 	c.Payload = make(gin.H)
 
-	if err := bindJSONPayload(c.Context, &c.Payload); err != nil {
-		logJSONBindError(c.Context, err)
-		return gin.H{"body": err.Error()}
+	raw, err := readPayload(c.Context)
+	if err == nil {
+		err = decodePayload(raw, &c.Payload)
 	}
-	if c.Payload == nil {
+	if err != nil {
+		logJSONBindError(c.Context, err)
+	}
+	if err != nil || c.Payload == nil { // half decoded, or the body is null
 		c.Payload = make(gin.H)
+	}
+	return err
+}
+
+// abortDecodeError answers a payload that passed the rules but does not fit the
+// model: a mistake of the client, not of the server.
+func (c *Ctx[T]) abortDecodeError(err error) {
+	c.AbortWithError(WithHTTPStatus(NewError(http.StatusBadRequest, err.Error()), http.StatusBadRequest))
+}
+
+func (c *Ctx[T]) validate() (errs gin.H) {
+	if err := c.bindPayload(); err != nil {
+		return gin.H{"body": err.Error()}
 	}
 	// Only keys with a rule may leave this function (I1), whichever way it returns.
 	defer dropKeysWithoutRule(c.Payload, c.rules)
@@ -170,7 +187,7 @@ var batchIDsTooMany = fmt.Sprintf("max=%d", maxBatchIDs)
 // are strings or numbers, in an array or a single one.
 func checkBatchIDs(ids any) string {
 	switch ids := ids.(type) {
-	case nil, string, float64:
+	case nil, string, float64, int64, uint64, json.Number:
 		return ""
 	case []any:
 		if len(ids) > maxBatchIDs {
@@ -178,7 +195,7 @@ func checkBatchIDs(ids any) string {
 		}
 		for _, id := range ids {
 			switch id.(type) {
-			case string, float64:
+			case string, float64, int64, uint64, json.Number:
 			default:
 				return "invalid"
 			}
@@ -190,14 +207,8 @@ func checkBatchIDs(ids any) string {
 }
 
 func validateBatchUpdate[T any](c *Ctx[T]) (errs gin.H) {
-	c.Payload = make(gin.H)
-
-	if err := bindJSONPayload(c.Context, &c.Payload); err != nil {
-		logJSONBindError(c.Context, err)
+	if err := c.bindPayload(); err != nil {
 		return gin.H{"body": err.Error()}
-	}
-	if c.Payload == nil {
-		c.Payload = make(gin.H)
 	}
 
 	// logger.Debug(c.Payload, c.rules)

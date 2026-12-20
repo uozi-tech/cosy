@@ -43,7 +43,7 @@ func (c *Ctx[T]) Modify() {
 				c.AddSelectedFields(c.resolveColumn(k))
 			}
 			if err := map2struct.WeakDecode(c.Payload, &c.Model); err != nil {
-				ctx.AbortWithError(err)
+				ctx.abortDecodeError(err)
 				return
 			}
 		}).
