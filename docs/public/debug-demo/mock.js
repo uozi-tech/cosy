@@ -328,7 +328,7 @@
       case 'stats':
         body = {
           goroutine_stats: { active_count: 4, total_count: 48 },
-          request_stats: { total_requests: requests.length, success_rate: 80.0 },
+          request_stats: { total_requests: requests.length, completed_requests: 8, failed_requests: 2 },
           system_stats: { memory_usage: systemInfo.memory.alloc, uptime: now - startupTime }
         };
         break;
@@ -399,7 +399,7 @@
         type: 'stats',
         data: {
           goroutine_stats: { active_count: 4, total_count: 48, completed_count: 3, failed_count: 1 },
-          request_stats: { total_requests: requests.length, active_requests: 0, success_rate: 80.0 },
+          request_stats: { total_requests: requests.length, active_requests: 0, completed_requests: 8, failed_requests: 2 },
           system_stats: { memory_usage: systemInfo.memory.alloc, uptime: now - startupTime },
           ws_connections: 1
         }
@@ -412,7 +412,7 @@
           type: 'stats_update',
           data: {
             goroutine_stats: { active_count: 3 + Math.floor(Math.random() * 3), total_count: 48 },
-            request_stats: { total_requests: requests.length, success_rate: 75 + Math.random() * 20 },
+            request_stats: { total_requests: requests.length, completed_requests: 8, failed_requests: 2 },
             system_stats: { memory_usage: memJitter, uptime: n - startupTime },
             ws_connections: 1
           }
