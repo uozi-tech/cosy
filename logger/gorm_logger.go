@@ -98,7 +98,7 @@ func (l *GormLogger) Info(ctx context.Context, msg string, data ...any) {
 			sessionLogger.logSQL(zapcore.InfoLevel, fmt.Sprintf(msg, data...), fileWithLineNum())
 			return
 		}
-		l.Printf(l.infoStr+msg, append([]any{fileWithLineNum()}, data...)...)
+		l.Printf(l.infoStr+"%s", fileWithLineNum(), escapeControl(fmt.Sprintf(msg, data...)))
 	}
 }
 
@@ -109,7 +109,7 @@ func (l *GormLogger) Warn(ctx context.Context, msg string, data ...any) {
 			sessionLogger.logSQL(zapcore.WarnLevel, fmt.Sprintf(msg, data...), fileWithLineNum())
 			return
 		}
-		l.Printf(l.warnStr+msg, append([]any{fileWithLineNum()}, data...)...)
+		l.Printf(l.warnStr+"%s", fileWithLineNum(), escapeControl(fmt.Sprintf(msg, data...)))
 	}
 }
 
@@ -120,7 +120,7 @@ func (l *GormLogger) Error(ctx context.Context, msg string, data ...any) {
 			sessionLogger.logSQL(zapcore.ErrorLevel, fmt.Sprintf(msg, data...), fileWithLineNum())
 			return
 		}
-		l.Printf(l.errStr+msg, append([]any{fileWithLineNum()}, data...)...)
+		l.Printf(l.errStr+"%s", fileWithLineNum(), escapeControl(fmt.Sprintf(msg, data...)))
 	}
 }
 
@@ -140,7 +140,12 @@ func (l *GormLogger) Trace(ctx context.Context, begin time.Time, fc func() (stri
 	}
 
 	elapsed := time.Since(begin)
-	sql, rows := fc()
+	sql, affected := fc()
+	ms := float64(elapsed.Nanoseconds()) / 1e6
+	var rows any = affected
+	if affected == -1 {
+		rows = "-"
+	}
 
 	// The caller location (skipping gorm internal and logger files) is only
 	// resolved for statements that are actually logged.
@@ -153,46 +158,25 @@ func (l *GormLogger) Trace(ctx context.Context, begin time.Time, fc func() (stri
 	case err != nil && l.LogLevel >= gormlogger.Error && (!errors.Is(err, gormlogger.ErrRecordNotFound) || !l.IgnoreRecordNotFoundError):
 		caller = fileWithLineNum()
 		logLevel = zapcore.ErrorLevel
-		if rows == -1 {
-			if sessionLogger == nil {
-				l.Printf(l.traceErrStr, caller, err, float64(elapsed.Nanoseconds())/1e6, "-", sql)
-			}
-			message = fmt.Sprintf("[%.3fms] [rows:%v] %s %s", float64(elapsed.Nanoseconds())/1e6, "-", err, sql)
-		} else {
-			if sessionLogger == nil {
-				l.Printf(l.traceErrStr, caller, err, float64(elapsed.Nanoseconds())/1e6, rows, sql)
-			}
-			message = fmt.Sprintf("[%.3fms] [rows:%v] %s %s", float64(elapsed.Nanoseconds())/1e6, rows, err, sql)
+		if sessionLogger == nil {
+			l.Printf(l.traceErrStr, caller, escapeControl(err.Error()), ms, rows, escapeControl(sql))
 		}
+		message = fmt.Sprintf("[%.3fms] [rows:%v] %s %s", ms, rows, err, sql)
 	case elapsed > l.SlowThreshold && l.SlowThreshold != 0 && l.LogLevel >= gormlogger.Warn:
 		caller = fileWithLineNum()
 		logLevel = zapcore.WarnLevel
 		slowLog := fmt.Sprintf("SLOW SQL >= %v", l.SlowThreshold)
-		if rows == -1 {
-			if sessionLogger == nil {
-				l.Printf(l.traceWarnStr, caller, slowLog, float64(elapsed.Nanoseconds())/1e6, "-", sql)
-			}
-			message = fmt.Sprintf("[%.3fms] [rows:%v] %s %s", float64(elapsed.Nanoseconds())/1e6, "-", slowLog, sql)
-		} else {
-			if sessionLogger == nil {
-				l.Printf(l.traceWarnStr, caller, slowLog, float64(elapsed.Nanoseconds())/1e6, rows, sql)
-			}
-			message = fmt.Sprintf("[%.3fms] [rows:%v] %s %s", float64(elapsed.Nanoseconds())/1e6, rows, slowLog, sql)
+		if sessionLogger == nil {
+			l.Printf(l.traceWarnStr, caller, slowLog, ms, rows, escapeControl(sql))
 		}
+		message = fmt.Sprintf("[%.3fms] [rows:%v] %s %s", ms, rows, slowLog, sql)
 	case l.LogLevel == gormlogger.Info:
 		caller = fileWithLineNum()
 		logLevel = zapcore.InfoLevel
-		if rows == -1 {
-			if sessionLogger == nil {
-				l.Printf(l.traceStr, caller, float64(elapsed.Nanoseconds())/1e6, "-", sql)
-			}
-			message = fmt.Sprintf("[%.3fms] [rows:%v] %s", float64(elapsed.Nanoseconds())/1e6, "-", sql)
-		} else {
-			if sessionLogger == nil {
-				l.Printf(l.traceStr, caller, float64(elapsed.Nanoseconds())/1e6, rows, sql)
-			}
-			message = fmt.Sprintf("[%.3fms] [rows:%v] %s", float64(elapsed.Nanoseconds())/1e6, rows, sql)
+		if sessionLogger == nil {
+			l.Printf(l.traceStr, caller, ms, rows, escapeControl(sql))
 		}
+		message = fmt.Sprintf("[%.3fms] [rows:%v] %s", ms, rows, sql)
 	}
 
 	if sessionLogger != nil && message != "" {

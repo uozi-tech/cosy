@@ -53,11 +53,11 @@ func init() {
 	encoderConfig.EncodeTime = zapcore.TimeEncoderOfLayout(time.DateTime)
 	encoderConfig.ConsoleSeparator = "\t"
 	encoderConfig.EncodeLevel = colorLevelEncoder
-	consoleEncoder := zapcore.NewConsoleEncoder(encoderConfig)
+	encoder := newConsoleEncoder(encoderConfig)
 
 	cores := []zapcore.Core{
-		zapcore.NewCore(consoleEncoder, consoleErrors, highPriority),
-		zapcore.NewCore(consoleEncoder, consoleDebugging, lowPriority),
+		zapcore.NewCore(encoder, consoleErrors, highPriority),
+		zapcore.NewCore(encoder, consoleDebugging, lowPriority),
 	}
 
 	core := zapcore.NewTee(cores...)
@@ -113,11 +113,11 @@ func Init(mode string) {
 	encoderConfig.EncodeTime = zapcore.TimeEncoderOfLayout(time.DateTime + ".000")
 	encoderConfig.ConsoleSeparator = "\t"
 	encoderConfig.EncodeLevel = colorLevelEncoder
-	consoleEncoder := zapcore.NewConsoleEncoder(encoderConfig)
+	encoder := newConsoleEncoder(encoderConfig)
 
 	cores := []zapcore.Core{
-		zapcore.NewCore(consoleEncoder, consoleErrors, highPriority),
-		zapcore.NewCore(consoleEncoder, consoleDebugging, lowPriority),
+		zapcore.NewCore(encoder, consoleErrors, highPriority),
+		zapcore.NewCore(encoder, consoleDebugging, lowPriority),
 	}
 
 	if settings.LogSettings.EnableFileLog {
