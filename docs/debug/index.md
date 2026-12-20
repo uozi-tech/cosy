@@ -79,6 +79,8 @@ debug.InitRouter(debugGroup, debug.WithOriginPatterns("admin.example.com", "http
 http://localhost:8080/api/debug/ui/
 ```
 
+自 `v1.38.0` 起，Web UI 的文件带有 `Content-Security-Policy` 和 `X-Frame-Options` 响应头：页面不执行内联脚本，并且只能被同源的页面用 iframe 嵌入。
+
 ## API 端点
 
 调试功能提供了丰富的 REST API 端点：

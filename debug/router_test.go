@@ -1,6 +1,7 @@
 package debug
 
 import (
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"sync"
@@ -111,5 +112,31 @@ func TestInitRouter_UIWorksBehindACookie(t *testing.T) {
 			require.Error(t, err)
 			assert.Equal(t, want, resp.StatusCode)
 		}
+	}
+}
+
+func TestStaticFiles_Headers(t *testing.T) {
+	_, server := startDebugServer(t)
+	for path, contentType := range map[string]string{
+		"/":                           "text/html; charset=utf-8",
+		"/index.html":                 "text/html; charset=utf-8",
+		"/js/app.js":                  "text/javascript; charset=utf-8",
+		"/css/app.css":                "text/css; charset=utf-8",
+		"/assets/logo.svg":            "image/svg+xml",
+		"/fonts/bootstrap-icons.woff": "font/woff",
+		"/missing.html":               "",
+	} {
+		resp, err := http.Get(server.URL + "/debug/ui" + path)
+		require.NoError(t, err)
+		_, _ = io.Copy(io.Discard, resp.Body)
+		_ = resp.Body.Close()
+
+		if contentType != "" {
+			assert.Equal(t, http.StatusOK, resp.StatusCode, path)
+			assert.Equal(t, contentType, resp.Header.Get("Content-Type"), path)
+		}
+		assert.Contains(t, resp.Header.Get("Content-Security-Policy"), "script-src 'self';", path)
+		assert.Equal(t, "SAMEORIGIN", resp.Header.Get("X-Frame-Options"), path)
+		assert.Equal(t, "nosniff", resp.Header.Get("X-Content-Type-Options"), path)
 	}
 }
