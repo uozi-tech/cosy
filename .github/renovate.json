@@ -3,8 +3,11 @@
     "config:recommended",
     "group:allNonMajor",
     ":semanticCommitTypeAll(chore)",
-    ":disableDependencyDashboard"
+    ":disableDependencyDashboard",
+    "helpers:pinGitHubActionDigests",
+    "customManagers:githubActionsVersions"
   ],
+  "minimumReleaseAge": "7 days",
   "rangeStrategy": "bump",
   "npm": {
     "commitMessageTopic": "{{prettyDepType}} {{depName}}"
