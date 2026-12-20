@@ -3,7 +3,10 @@ package router
 import (
 	"fmt"
 	"net/http"
+	"net/netip"
 	"runtime"
+	"strings"
+	"sync/atomic"
 
 	"github.com/gin-gonic/gin"
 	"github.com/uozi-tech/cosy/logger"
@@ -25,6 +28,27 @@ func recovery() gin.HandlerFunc {
 			}
 		}()
 
+		c.Next()
+	}
+}
+
+// warnUntrustedProxy logs the first request with a client address that
+// ClientIP() does not use. For a server behind a reverse proxy that is the only
+// sign that TrustedProxies is missing: every client has the proxy's address.
+func warnUntrustedProxy(engine *gin.Engine) gin.HandlerFunc {
+	var warned atomic.Bool
+	return func(c *gin.Context) {
+		if !warned.Load() {
+			for _, name := range engine.RemoteIPHeaders {
+				value, peer := c.GetHeader(name), c.RemoteIP()
+				client, err := netip.ParseAddr(strings.TrimSpace(value[strings.LastIndexByte(value, ',')+1:]))
+				if err == nil && client.String() != peer && c.ClientIP() == peer && warned.CompareAndSwap(false, true) {
+					logger.Warnf("Ignoring the %s header of %s, so ClientIP() is the address of that peer. "+
+						"If it is your reverse proxy, add it to TrustedProxies in the server settings. "+
+						"This is logged only once.", name, peer)
+				}
+			}
+		}
 		c.Next()
 	}
 }

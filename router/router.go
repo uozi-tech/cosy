@@ -1,8 +1,12 @@
 package router
 
 import (
-	"github.com/gin-gonic/gin"
 	"net/http"
+	"strings"
+
+	"github.com/gin-gonic/gin"
+	"github.com/uozi-tech/cosy/logger"
+	"github.com/uozi-tech/cosy/settings"
 )
 
 var r *gin.Engine
@@ -11,7 +15,13 @@ var r *gin.Engine
 func Init() {
 	r = gin.New()
 
+	if err := r.SetTrustedProxies(trustedProxies()); err != nil {
+		logger.Fatalf("invalid TrustedProxies in the server settings: %v", err)
+	}
+
 	r.Use(recovery())
+
+	r.Use(warnUntrustedProxy(r))
 
 	r.Use(limitRequestBody())
 
@@ -26,4 +36,16 @@ func Init() {
 
 func GetEngine() *gin.Engine {
 	return r
+}
+
+// trustedProxies returns the configured proxies without the blanks that a
+// comma-separated environment variable can leave.
+func trustedProxies() []string {
+	var proxies []string
+	for _, proxy := range settings.ServerSettings.TrustedProxies {
+		if proxy = strings.TrimSpace(proxy); proxy != "" {
+			proxies = append(proxies, proxy)
+		}
+	}
+	return proxies
 }

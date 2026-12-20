@@ -27,6 +27,11 @@ type Server struct {
 	// in the CRUD pipeline and BindAndValid. Prefer exempting single fields
 	// with the notrim rule.
 	DisablePayloadTrim bool `json:"disable_payload_trim"`
+	// TrustedProxies lists the IP addresses and CIDR ranges of the reverse
+	// proxies in front of the server. gin's ClientIP() only believes
+	// X-Forwarded-For and X-Real-IP when one of them sent the request. Empty
+	// trusts nobody, ClientIP() is then always the address of the peer.
+	TrustedProxies []string `json:"trusted_proxies"`
 	// ReadHeaderTimeoutSeconds limits how long a client may take to send the
 	// headers of a request, IdleTimeoutSeconds how long a kept-alive connection
 	// may wait for the next one. 0 uses the built-in defaults (10s and 120s), a

@@ -1,10 +1,12 @@
 package settings
 
 import (
+	"os"
 	"testing"
 	"time"
 
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 )
 
 // defaultServer is what ServerSettings is before any test or file changes it.
@@ -47,4 +49,28 @@ func TestServerTimeouts(t *testing.T) {
 	off := &Server{ReadHeaderTimeoutSeconds: -1, IdleTimeoutSeconds: -1}
 	assert.Negative(t, off.ReadHeaderTimeout())
 	assert.Negative(t, off.IdleTimeout())
+}
+
+func TestTrustedProxiesRoundTrip(t *testing.T) {
+	confPath := useSettings(t, "")
+	Init(confPath)
+	ServerSettings.TrustedProxies = []string{"10.0.0.0/8", "127.0.0.1", "::1"}
+	require.NoError(t, Save())
+	ServerSettings.TrustedProxies = nil
+	Init(confPath)
+	assert.Equal(t, []string{"10.0.0.0/8", "127.0.0.1", "::1"}, ServerSettings.TrustedProxies)
+
+	t.Setenv("SERVER_TRUSTED_PROXIES", "192.168.0.0/16,172.16.0.1")
+	Init(confPath)
+	assert.Equal(t, []string{"192.168.0.0/16", "172.16.0.1"}, ServerSettings.TrustedProxies)
+
+	require.NoError(t, Save())
+	assert.NotContains(t, readFile(t, confPath), "192.168.0.0")
+
+	require.NoError(t, os.Unsetenv("SERVER_TRUSTED_PROXIES"))
+	Init(confPath)
+	ServerSettings.TrustedProxies = nil
+	require.NoError(t, Save())
+	Init(confPath)
+	assert.Empty(t, ServerSettings.TrustedProxies, "a proxy that was removed must not come back")
 }
