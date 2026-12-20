@@ -1,22 +1,25 @@
 package router
 
 import (
+	"fmt"
 	"net/http"
 	"strings"
 
 	"github.com/gin-gonic/gin"
-	"github.com/uozi-tech/cosy/logger"
 	"github.com/uozi-tech/cosy/settings"
 )
 
 var r *gin.Engine
 
-// Init initializes the router, expose this function to be able to reset the testing router
-func Init() {
+// Init initializes the router, expose this function to be able to reset the testing router.
+// It returns an error if Server.TrustedProxies is invalid, no proxy is trusted then.
+func Init() error {
 	r = gin.New()
 
-	if err := r.SetTrustedProxies(trustedProxies()); err != nil {
-		logger.Fatalf("invalid TrustedProxies in the server settings: %v", err)
+	err := r.SetTrustedProxies(trustedProxies())
+	if err != nil {
+		err = fmt.Errorf("invalid TrustedProxies in the server settings: %w", err)
+		_ = r.SetTrustedProxies(nil) // gin keeps the valid ones
 	}
 
 	r.Use(recovery())
@@ -32,6 +35,8 @@ func Init() {
 			"message": "not found",
 		})
 	})
+
+	return err
 }
 
 func GetEngine() *gin.Engine {

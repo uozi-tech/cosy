@@ -5,7 +5,6 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
-	"os/exec"
 	"strings"
 	"testing"
 
@@ -65,7 +64,7 @@ func initWithProxies(t *testing.T, proxies ...string) {
 	t.Helper()
 	gin.SetMode(gin.TestMode)
 	useServerSettings(t, func(s *settings.Server) { s.TrustedProxies = proxies })
-	Init()
+	require.NoError(t, Init())
 	GetEngine().GET("/ip", func(c *gin.Context) { c.String(http.StatusOK, c.ClientIP()) })
 }
 
@@ -99,15 +98,13 @@ func TestUntrustedForwardingHeaderIsWarnedAboutOnce(t *testing.T) {
 	assert.Contains(t, output, "X-Forwarded-For")
 }
 
-func TestInitRefusesAnInvalidTrustedProxy(t *testing.T) {
-	if os.Getenv("COSY_TEST_BAD_PROXY") != "" {
-		initWithProxies(t, "10.0.0.0/8", "nginx")
-		return
-	}
-	cmd := exec.Command(os.Args[0], "-test.run=^TestInitRefusesAnInvalidTrustedProxy$")
-	cmd.Env = append(os.Environ(), "COSY_TEST_BAD_PROXY=1")
-	output, err := cmd.CombinedOutput()
-	assert.Error(t, err)
-	assert.Contains(t, string(output), "TrustedProxies")
-	assert.Contains(t, string(output), "nginx")
+func TestInitReportsAnInvalidTrustedProxy(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	useServerSettings(t, func(s *settings.Server) { s.TrustedProxies = []string{"10.0.0.0/8", "nginx"} })
+	err := Init()
+	assert.ErrorContains(t, err, "TrustedProxies")
+	assert.ErrorContains(t, err, "nginx")
+
+	GetEngine().GET("/ip", func(c *gin.Context) { c.String(http.StatusOK, c.ClientIP()) })
+	assert.Equal(t, "10.1.2.3", clientIP("10.1.2.3", "X-Forwarded-For", "198.51.100.1"))
 }

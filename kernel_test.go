@@ -188,3 +188,10 @@ func TestBootExitsWhenTheServerStopsByItself(t *testing.T) {
 	s.waitFor(t, "logs synced")
 	assert.Equal(t, 1, s.exit(t).ExitCode())
 }
+
+func TestBootSyncsLogsWhenTheRouterCannotStart(t *testing.T) {
+	s := startBoot(t, "Port = 0\nTrustedProxies = nginx")
+	s.waitFor(t, "TrustedProxies")
+	s.waitFor(t, "logs synced")
+	assert.Equal(t, 1, s.exit(t).ExitCode())
+}
