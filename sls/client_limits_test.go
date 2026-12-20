@@ -2,6 +2,7 @@ package sls
 
 import (
 	"context"
+	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -60,6 +61,20 @@ func TestClientBoundsTheResponseBody(t *testing.T) {
 		if n := transport.read.Load(); n > 65<<20 {
 			t.Errorf("status %d: read %d bytes", status, n)
 		}
+	}
+}
+
+// The status decides about a retry, so the body must not change it.
+func TestClientErrorKeepsTheHTTPStatus(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusServiceUnavailable)
+		_, _ = w.Write([]byte(`{"httpCode":200,"errorCode":"ServerBusy","errorMessage":"busy"}`))
+	}))
+	defer srv.Close()
+	err := NewClient(srv.URL, Credentials{}).GetLogStore("", "store")
+	var slsErr *Error
+	if !errors.As(err, &slsErr) || slsErr.HTTPCode != http.StatusServiceUnavailable || slsErr.Code != "ServerBusy" || !isServerError(err) {
+		t.Errorf("%v", err)
 	}
 }
 
