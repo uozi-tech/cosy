@@ -8,12 +8,15 @@ import (
 	"crypto/rand"
 	"crypto/tls"
 	"crypto/x509"
+	"errors"
 	"fmt"
 	"io"
 	"math/big"
 	"net"
 	"net/http"
 	"path/filepath"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -290,4 +293,116 @@ func TestUnixSocket(t *testing.T) {
 		_, _, err := startFactory(t, "unix", filepath.Join(t.TempDir(), "s"), mockHandler(), selfSignedTLSConfig(t))
 		assert.ErrorContains(t, err, "TCP")
 	})
+}
+
+// lateServer is a server whose goroutine gets to run late. It serves unless its
+// context has ended by then, like the real ones.
+type lateServer struct {
+	started chan struct{}
+	served  atomic.Bool
+}
+
+func (s *lateServer) Start(ctx context.Context, _ net.Listener, _ http.Handler) error {
+	defer close(s.started)
+	time.Sleep(400 * time.Millisecond)
+	s.served.Store(ctx.Err() == nil)
+	return ctx.Err()
+}
+func (s *lateServer) Shutdown(context.Context) error { return nil }
+func (s *lateServer) Protocol() string               { return "late" }
+
+type brokenServer struct{ lateServer }
+
+func (*brokenServer) Start(context.Context, net.Listener, http.Handler) error {
+	return errors.New("broken")
+}
+
+func TestShutdownReachesAServerThatIsNotListeningYet(t *testing.T) {
+	logger.Init("test")
+	for name, stop := range map[string]func(*testing.T, *ProtocolManager){
+		"after the start": func(t *testing.T, manager *ProtocolManager) {
+			require.NoError(t, manager.StartAll(context.Background(), nil))
+			require.NoError(t, manager.ShutdownAll(context.Background()))
+		},
+		"after a failed start": func(t *testing.T, manager *ProtocolManager) {
+			manager.AddServer(&brokenServer{})
+			require.ErrorContains(t, manager.StartAll(context.Background(), nil), "broken")
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			late := &lateServer{started: make(chan struct{})}
+			manager := NewProtocolManager(mockHandler())
+			manager.AddServer(late)
+			stop(t, manager)
+			<-late.started
+			assert.False(t, late.served.Load(), "it would go on serving with nobody to stop it")
+		})
+	}
+}
+
+func TestShutdownClosesWhatDoesNotFinish(t *testing.T) {
+	for _, https := range []bool{false, true} {
+		t.Run(fmt.Sprintf("https=%t", https), func(t *testing.T) {
+			useServerSettings(t, func(s *settings.Server) { s.EnableHTTPS, s.EnableH2, s.EnableH3 = https, true, false })
+			entered, left := make(chan struct{}), make(chan struct{})
+			handler := http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
+				close(entered)
+				<-r.Context().Done()
+				close(left)
+			})
+			factory, listener, err := startFactory(t, "tcp", "127.0.0.1:0", handler, selfSignedTLSConfig(t))
+			require.NoError(t, err)
+
+			scheme := "http"
+			if https {
+				scheme = "https"
+			}
+			client := &http.Client{Transport: &http.Transport{TLSClientConfig: &tls.Config{InsecureSkipVerify: true}}}
+			go func() {
+				if response, err := client.Get(scheme + "://" + listener.Addr().String()); err == nil {
+					_ = response.Body.Close()
+				}
+			}()
+			<-entered
+			assert.ErrorIs(t, shutdown(t, factory, 100*time.Millisecond), context.DeadlineExceeded)
+
+			select {
+			case <-left:
+			case <-time.After(5 * time.Second):
+				t.Error("the handler still waits for its client")
+			}
+		})
+	}
+}
+
+func TestServerInfoDoesNotBlockAShutdown(t *testing.T) {
+	useServerSettings(t, func(s *settings.Server) { s.EnableHTTPS = false })
+	factory := NewServerFactory(mockHandler(), nil)
+	require.NoError(t, factory.Initialize())
+	factory.running = true
+
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		var wg sync.WaitGroup
+		for range 4 {
+			wg.Go(func() {
+				for range 20000 {
+					factory.GetServerInfo()
+				}
+			})
+		}
+		wg.Go(func() {
+			for range 20000 {
+				factory.mu.Lock() // stands for Start and Shutdown
+				factory.mu.Unlock()
+			}
+		})
+		wg.Wait()
+	}()
+	select {
+	case <-done:
+	case <-time.After(20 * time.Second):
+		t.Fatal("deadlock")
+	}
 }
