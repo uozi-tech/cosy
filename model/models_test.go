@@ -206,7 +206,8 @@ func TestResolvedModels(t *testing.T) {
 	}
 
 	assert := assert.New(t)
-	for name, model := range resolvedModelMap {
+	for _, model := range resolvedModels {
+		name := model.Name
 		assert.Equal(expectedModel[name].Name, model.Name)
 		for k, field := range model.OrderedFields {
 			assert.Equal(expectedModel[name].OrderedFields[k].Name, field.Name)
