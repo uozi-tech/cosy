@@ -4,6 +4,7 @@ import (
 	"net/http"
 
 	"github.com/uozi-tech/cosy/map2struct"
+	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
 )
 
@@ -23,6 +24,8 @@ func (c *Ctx[T]) Create() {
 		}).
 		SetBeforeExecute(beforeExecuteHook).
 		SetGormAction(func(ctx *Ctx[T]) {
+			c.Tx = reusable(c.Tx)
+
 			var err error
 			if c.skipAssociationsOnCreate {
 				err = c.Tx.Omit(clause.Associations).Create(&c.Model).Error
@@ -46,6 +49,13 @@ func (c *Ctx[T]) Create() {
 				c.JSON(http.StatusOK, c.Model)
 			}
 		}).CreateOrModify()
+}
+
+// reusable returns tx for use in several statements. What a hook has chained to
+// it, such as ctx.Tx = ctx.Tx.Set(...), applies to each of them; without this
+// they would share one statement and the second inherit the clauses of the first.
+func reusable(tx *gorm.DB) *gorm.DB {
+	return tx.Session(&gorm.Session{})
 }
 
 func (c *Ctx[T]) WithAssociations() *Ctx[T] {

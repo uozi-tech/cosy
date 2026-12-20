@@ -23,6 +23,7 @@ func (c *Ctx[T]) Modify() {
 		}).
 		SetValidate(validateWrite[T]).
 		SetBeforeDecode(func(ctx *Ctx[T]) {
+			c.Tx = reusable(c.Tx)
 			tx := c.applyGormScopes(c.Tx)
 			if err := tx.First(&c.OriginModel, "id = ?", c.ID).Error; err != nil {
 				ctx.AbortWithError(err)
@@ -42,8 +43,10 @@ func (c *Ctx[T]) Modify() {
 		}).
 		SetBeforeExecute(beforeExecuteHook[T]).
 		SetGormAction(func(ctx *Ctx[T]) {
+			c.Tx = reusable(c.Tx)
+			save := c.Tx
 			if c.table != "" {
-				c.Tx = c.Tx.Table(c.table, c.tableArgs...)
+				save = save.Table(c.table, c.tableArgs...)
 			}
 
 			v := reflect.ValueOf(&c.Model).Elem()
@@ -66,7 +69,7 @@ func (c *Ctx[T]) Modify() {
 				return
 			}
 
-			if err := c.Tx.Select(fields).Save(&c.Model).Error; err != nil {
+			if err := save.Select(fields).Save(&c.Model).Error; err != nil {
 				ctx.abortWriteError(err)
 				return
 			}
