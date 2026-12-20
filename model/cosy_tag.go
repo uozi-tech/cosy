@@ -30,17 +30,11 @@ func NewCosyTag(tag string) (c CosyTag) {
 	for group := range strings.SplitSeq(tag, ";") {
 		// now the group is like "add:required,max=100"
 		// we need to get the right side of :
-		directives := strings.Split(group, ":")
+		// only the first one separates, as in "add:datetime=15:04"
+		// cosy:"batch" and cosy:"db_unique" have no right side
+		directive, value, _ := strings.Cut(group, ":")
 
-		// fixed for cosy:"batch", cosy:"db_unique"
-		if len(directives) == 1 {
-			directives = append(directives, "")
-		}
-		if len(directives) < 2 {
-			continue
-		}
-
-		// now the directives are like
+		// now the directive and its value are like
 		// ["all", "omitempty"]
 		// ["add", "required,max=100"],
 		// ["list", "fussy"]
@@ -49,21 +43,21 @@ func NewCosyTag(tag string) (c CosyTag) {
 		// ["json", "password"]
 		// ["list", "fussy[sakura]"]
 
-		switch directives[0] {
+		switch directive {
 		// for "add", "update", "item" directives, we only need the right side
 		case "all":
-			c.all = directives[1]
+			c.all = value
 		case "add":
-			c.add = directives[1]
+			c.add = value
 		case "update":
-			c.update = directives[1]
+			c.update = value
 		case "item":
-			c.item = directives[1]
+			c.item = value
 		// for list directives, we need to split the right side by ,
 		case "list":
-			c.list = strings.Split(directives[1], ",")
+			c.list = strings.Split(value, ",")
 		case "json":
-			c.json = directives[1]
+			c.json = value
 		// for batch directives, we only need the left side
 		case "batch":
 			c.batch = true
