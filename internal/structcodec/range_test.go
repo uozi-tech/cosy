@@ -225,3 +225,43 @@ func TestDecodeErrorsDoNotQuoteTheValue(t *testing.T) {
 		assert.Contains(t, err.Error(), want)
 	}
 }
+
+// strconv reads these, but no rule can compare them and JSON cannot write them.
+func TestDecodeRejectsTextThatIsNoFiniteNumber(t *testing.T) {
+	for _, text := range []string{"NaN", "nan", "Inf", "+Inf", "-Inf", "infinity", "1e999", "-1e999"} {
+		var got struct {
+			Double float64
+			Single *float32
+		}
+		err := Decode(map[string]any{"double": text, "single": text}, &got)
+		require.Error(t, err, text)
+		assert.Contains(t, err.Error(), "* cannot parse 'Double' as float: ")
+		assert.Contains(t, err.Error(), "* cannot parse 'Single' as float: ")
+		assert.Zero(t, got)
+	}
+	var single float32
+	for _, input := range []any{"1e39", "-3.5e38", json.Number("1" + strings.Repeat("0", 40))} {
+		assert.ErrorContains(t, Decode(input, &single), "value out of range")
+	}
+	require.NoError(t, Decode("3.4e38", &single))
+	assert.Equal(t, float32(3.4e38), single)
+}
+
+func TestDecodeErrorsDoNotQuoteMapKeys(t *testing.T) {
+	const secret = "Zq8-canary"
+	var got struct {
+		Counts  map[string]int
+		Numbers map[int]string
+		Nested  map[string]struct{ Port int }
+	}
+	err := Decode(map[string]any{
+		"counts":  map[string]any{secret: "x"},
+		"numbers": map[string]any{secret: "x"},
+		"nested":  map[string]any{secret: map[string]any{"port": "x"}},
+	}, &got)
+	require.Error(t, err)
+	assert.NotContains(t, err.Error(), secret)
+	assert.Contains(t, err.Error(), "* cannot parse 'Counts[*]' as int: ")
+	assert.Contains(t, err.Error(), "* cannot parse 'Numbers[*]' as int: ")
+	assert.Contains(t, err.Error(), "* cannot parse 'Nested[*].Port' as int: ")
+}
