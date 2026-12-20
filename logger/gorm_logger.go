@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/gin-gonic/gin"
+	"github.com/uozi-tech/cosy/settings"
 	"go.uber.org/zap/zapcore"
 	gormlogger "gorm.io/gorm/logger"
 )
@@ -124,10 +125,12 @@ func (l *GormLogger) Error(ctx context.Context, msg string, data ...any) {
 	}
 }
 
-// ParamsFilter implements gorm.ParamsFilter so ParameterizedQueries works with
-// the custom logger the same way it does with GORM's default logger.
+// ParamsFilter implements gorm.ParamsFilter. ParameterizedQueries works as with
+// GORM's default logger; in release mode the values, among them password hashes
+// and tokens, are left out as well unless [log] ShowSQLValues is set.
 func (l *GormLogger) ParamsFilter(ctx context.Context, sql string, params ...any) (string, []any) {
-	if l.Config.ParameterizedQueries {
+	hidden := settings.ServerSettings.RunMode == gin.ReleaseMode && !settings.LogSettings.ShowSQLValues
+	if l.Config.ParameterizedQueries || hidden {
 		return sql, nil
 	}
 	return sql, params

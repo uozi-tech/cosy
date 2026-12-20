@@ -39,6 +39,10 @@ type LogConfig struct {
 	// using gzip. The default is not to perform compression. It only applies to
 	// size-based rotation.
 	Compress bool
+
+	// ShowSQLValues shows the bound values in SQL logs in release mode too.
+	// Debug mode always shows them.
+	ShowSQLValues bool
 }
 
 var LogSettings = &LogConfig{
