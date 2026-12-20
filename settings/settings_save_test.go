@@ -1,6 +1,7 @@
 package settings
 
 import (
+	"encoding/json"
 	"math/rand/v2"
 	"os"
 	"path/filepath"
@@ -32,6 +33,42 @@ func readFile(t *testing.T, path string) string {
 	content, err := os.ReadFile(path)
 	require.NoError(t, err)
 	return string(content)
+}
+
+func TestSecretsAreNotInJSON(t *testing.T) {
+	for name, section := range map[string]any{
+		"app":      &App{PageSize: 20, JwtSecret: "top-secret"},
+		"database": &DataBase{Host: "db", Password: "top-secret"},
+	} {
+		content, err := json.Marshal(section)
+		require.NoError(t, err)
+		assert.NotContains(t, string(content), "top-secret", name)
+		assert.NotContains(t, string(content), `"-"`, name)
+	}
+}
+
+func TestSecretsAreLoadedAndSaved(t *testing.T) {
+	type vendor struct {
+		Endpoint  string
+		AccessKey string `json:"-"`
+	}
+	custom := &vendor{}
+	Register("vendor", custom)
+	t.Cleanup(func() { sections.Delete("vendor") })
+
+	confPath := useSettings(t, testSection("database", [2]string{"Password", "db-secret"}))
+	Init(confPath)
+	assert.Equal(t, "db-secret", DataBaseSettings.Password)
+
+	AppSettings.JwtSecret = "jwt-secret"
+	custom.AccessKey = "vendor-secret"
+	require.NoError(t, Save())
+
+	AppSettings.JwtSecret, DataBaseSettings.Password, custom.AccessKey = "", "", ""
+	Init(confPath)
+	assert.Equal(t, "jwt-secret", AppSettings.JwtSecret)
+	assert.Equal(t, "db-secret", DataBaseSettings.Password)
+	assert.Equal(t, "vendor-secret", custom.AccessKey)
 }
 
 func TestSaveLeavesOutValuesFromTheEnvironment(t *testing.T) {

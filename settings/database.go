@@ -4,7 +4,7 @@ type DataBase struct {
 	Host        string `json:"host"`
 	Port        uint   `json:"port"`
 	User        string `json:"user"`
-	Password    string `json:"-,omitempty" protected:"true"`
+	Password    string `json:"-" protected:"true"`
 	Name        string `json:"name"`
 	TablePrefix string `json:"table_prefix"`
 }

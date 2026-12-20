@@ -6,7 +6,7 @@ type App struct {
 	// 0 uses the built-in default (1000), a negative value disables the cap,
 	// so that page_size=-1 returns everything.
 	MaxPageSize int    `json:"max_page_size"`
-	JwtSecret   string `json:"jwt_secret" protected:"true"`
+	JwtSecret   string `json:"-" protected:"true"`
 }
 
 // DefaultMaxPageSize is the page size cap applied when App.MaxPageSize is 0.
