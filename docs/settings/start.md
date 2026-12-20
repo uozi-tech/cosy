@@ -103,6 +103,10 @@ export DATABASE_HOST="localhost"
 
 Cosy 支持四种配置文件格式：INI、TOML、YAML 和 JSON。默认情况下使用 INI 格式，但您可以通过构建标签选择使用 TOML、YAML 或 JSON 格式。
 
+::: tip
+示例中的 `RunMode = debug` 用于开发环境。自 v1.38.0 起，不写 `RunMode` 时使用 `release`，生产环境请使用 `release`，区别见[运行模式](#运行模式)。
+:::
+
 ### 使用 INI 格式 (默认)
 
 默认情况下，将 `app.ini` 放在与二进制文件相同的目录中即可。

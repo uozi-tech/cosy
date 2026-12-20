@@ -207,3 +207,42 @@ func TestReloadSaveAndProtectedFillAreSerialized(t *testing.T) {
 	wg.Wait()
 	assert.Equal(t, "file-host", DataBaseSettings.Host)
 }
+
+// What was saved before must not come back from memory when the file no longer
+// has it, or never had it, as with a json:"-" field of a nested struct.
+func TestInitAfterSaveTakesNothingFromMemory(t *testing.T) {
+	type nested struct {
+		Secret string `json:"-"`
+	}
+	type custom struct {
+		Name   string
+		Nested nested
+	}
+	section := &custom{}
+	Register("custom", section)
+	t.Cleanup(func() { sections.Delete("custom") })
+
+	confPath := useSettings(t, "")
+	Init(confPath)
+	*section = custom{Name: "saved", Nested: nested{Secret: "saved"}}
+	require.NoError(t, Save())
+
+	*section = custom{}
+	require.NoError(t, os.WriteFile(confPath, nil, 0o600))
+	Init(confPath)
+	assert.Equal(t, custom{}, *section)
+}
+
+// Restoring a value from the environment after a save without it does not make
+// it one that belongs in the file.
+func TestSaveLeavesOutARestoredValueFromTheEnvironment(t *testing.T) {
+	confPath := useSettings(t, "")
+	t.Setenv("DATABASE_PASSWORD", "env-secret")
+	Init(confPath)
+
+	DataBaseSettings.Password = ""
+	require.NoError(t, Save())
+	DataBaseSettings.Password = "env-secret"
+	require.NoError(t, Save())
+	assert.NotContains(t, readFile(t, confPath), "env-secret")
+}

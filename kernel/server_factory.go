@@ -39,6 +39,7 @@ func (sf *ServerFactory) Initialize() error {
 
 	// Clear existing servers
 	sf.servers = sf.servers[:0]
+	sf.manager.servers = sf.manager.servers[:0]
 
 	// Create servers based on configuration
 	enabledProtocols := sf.getEnabledProtocols()
@@ -128,7 +129,7 @@ func (sf *ServerFactory) Start(ctx context.Context, listener net.Listener) error
 	}
 
 	// Initialize created them in priority order: h3 -> h2 -> h1
-	failed, err := startServers(ctx, sf.servers, listener, sf.manager.handler)
+	failed, err := sf.manager.start(ctx, listener)
 	if err != nil {
 		return fmt.Errorf("failed to start servers: %w", err)
 	}
@@ -169,7 +170,7 @@ func (sf *ServerFactory) Shutdown(ctx context.Context) error {
 		return nil
 	}
 
-	err := shutdownServers(ctx, sf.servers)
+	err := sf.manager.ShutdownAll(ctx)
 
 	sf.running = false
 
@@ -191,7 +192,12 @@ func (sf *ServerFactory) IsRunning() bool {
 func (sf *ServerFactory) GetRunningProtocols() []string {
 	sf.mu.RLock()
 	defer sf.mu.RUnlock()
+	return sf.serverProtocols()
+}
 
+// serverProtocols is GetRunningProtocols for callers that hold mu. A second
+// RLock would deadlock with a Start or Shutdown that is waiting for the lock.
+func (sf *ServerFactory) serverProtocols() []string {
 	var protocols []string
 	for _, server := range sf.servers {
 		protocols = append(protocols, server.Protocol())
@@ -212,7 +218,7 @@ func (sf *ServerFactory) GetServerInfo() map[string]any {
 	}
 
 	if sf.running {
-		info["running_protocols"] = sf.GetRunningProtocols()
+		info["running_protocols"] = sf.serverProtocols()
 	}
 
 	return info

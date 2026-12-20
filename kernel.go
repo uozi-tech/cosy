@@ -104,7 +104,9 @@ func boot(confPath string) (err error) {
 	defer cron.Stop()
 
 	// Gin router initialization
-	router.Init()
+	if err := router.Init(); err != nil {
+		return err
+	}
 
 	// Kernel boot
 	kernel.Boot(ctx)

@@ -95,21 +95,40 @@ func withoutEnv(ptr any) any {
 }
 
 func revertValue(value, file, env reflect.Value) {
-	if hasSettableField(value) {
-		for i := range value.NumField() {
-			if value.Field(i).CanSet() {
-				revertValue(value.Field(i), file.Field(i), env.Field(i))
+	eachSetting(value, file, env, func(value, file, env reflect.Value) {
+		if reflect.DeepEqual(value.Interface(), env.Interface()) {
+			value.Set(file)
+		}
+	})
+}
+
+// saved takes over what the file has after a save, for the fields that the
+// environment set. The others stay equal on both sides, so that there is nothing
+// to undo: they are the application's, whatever value they have.
+func (s *envSnapshot) saved(written reflect.Value) {
+	eachSetting(s.file, s.env, written, func(file, env, written reflect.Value) {
+		if !reflect.DeepEqual(file.Interface(), env.Interface()) {
+			file.Set(written)
+		}
+	})
+}
+
+// eachSetting calls visit for every field of three structs of the same type,
+// also inside of nested structs.
+func eachSetting(a, b, c reflect.Value, visit func(a, b, c reflect.Value)) {
+	if hasSettableField(a) {
+		for i := range a.NumField() {
+			if a.Field(i).CanSet() {
+				eachSetting(a.Field(i), b.Field(i), c.Field(i), visit)
 			}
 		}
 		return
 	}
-	if value.Kind() == reflect.Pointer && !value.IsNil() && !file.IsNil() && !env.IsNil() {
-		revertValue(value.Elem(), file.Elem(), env.Elem())
+	if a.Kind() == reflect.Pointer && !a.IsNil() && !b.IsNil() && !c.IsNil() {
+		eachSetting(a.Elem(), b.Elem(), c.Elem(), visit)
 		return
 	}
-	if reflect.DeepEqual(value.Interface(), env.Interface()) {
-		value.Set(file)
-	}
+	visit(a, b, c)
 }
 
 // hasSettableField tells a struct of settings from one that is a value of its
