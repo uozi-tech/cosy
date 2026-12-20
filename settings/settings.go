@@ -63,6 +63,10 @@ func load() error {
 	if envErr := applyEnv(); err == nil {
 		err = envErr
 	}
+	// To gin an empty mode means debug.
+	if ServerSettings.RunMode == "" {
+		ServerSettings.RunMode = DefaultRunMode
+	}
 	return err
 }
 

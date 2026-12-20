@@ -29,8 +29,13 @@ type Server struct {
 	DisablePayloadTrim bool `json:"disable_payload_trim"`
 }
 
+// DefaultRunMode is the run mode when nothing sets Server.RunMode. The other
+// modes show clients error details and log SQL with its values, so they have to
+// be asked for.
+const DefaultRunMode = "release"
+
 var ServerSettings = &Server{
-	RunMode: "debug",
+	RunMode: DefaultRunMode,
 }
 
 // DefaultPayloadMaxBytes is the request-body cap applied when
