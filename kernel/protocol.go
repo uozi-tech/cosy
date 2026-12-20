@@ -70,7 +70,8 @@ func (pm *ProtocolManager) start(parent context.Context, listener net.Listener) 
 	pm.mu.Unlock()
 	defer func() {
 		if err != nil {
-			shutdownCtx, cancel := context.WithTimeout(parent, settings.ServerSettings.ShutdownTimeout())
+			// parent may be what ended the start, the requests still get their time
+			shutdownCtx, cancel := context.WithTimeout(context.WithoutCancel(parent), settings.ServerSettings.ShutdownTimeout())
 			defer cancel()
 			_ = pm.ShutdownAll(shutdownCtx)
 		}

@@ -382,6 +382,8 @@ export SERVER_TRUSTED_PROXIES="127.0.0.1,10.0.0.0/8"
 
 部署在 Nginx、Ingress 或负载均衡之后的项目必须设置 `TrustedProxies`，否则 `c.ClientIP()`、审计日志里的 `ip`，以及基于 IP 的限流和白名单得到的都是代理的地址。收到来自未信任地址的转发请求头时，日志里会出现一条包含 `TrustedProxies` 的警告，每次启动只记录一次。
 
+INI 格式中，`TrustedProxies =` 留空不会清除代码里设置的默认值；需要清除时请在代码中设置。
+
 不要为了省事填写 `0.0.0.0/0`，那等于恢复到可以伪造的状态。`TrustedProxies` 里有无法解析的地址时，应用会在启动时退出。通过 unix socket 收到的请求总是受信任。
 :::
 
