@@ -49,9 +49,10 @@ func SkipAuditBodyMiddleware() gin.HandlerFunc
 ### SetAuditMaskRules / DefaultAuditMaskRules
 ```go
 type AuditMaskRules struct {
-    Headers  []string // 总是遮盖的请求头和响应头
-    Contains []string // 名称包含其中之一的请求头、响应头、查询参数、表单字段和 JSON 字段
-    Exclude  []string // 不按 Contains 遮盖的完整名称
+    Headers   []string // 总是遮盖的请求头和响应头
+    Contains  []string // 名称包含其中之一的请求头、响应头、查询参数、表单字段和 JSON 字段
+    Exclude   []string // 不按 Contains 遮盖的完整名称
+    BodyTypes []string // 除 JSON 和表单外，还要记录的请求体、响应体类型，可以用 text/* 的形式
 }
 
 func DefaultAuditMaskRules() AuditMaskRules

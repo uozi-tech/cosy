@@ -1,6 +1,7 @@
 package logger
 
 import (
+	"bytes"
 	"strconv"
 	"strings"
 	"unicode"
@@ -26,19 +27,31 @@ func (e consoleEncoder) Clone() zapcore.Encoder {
 
 func (e consoleEncoder) EncodeEntry(entry zapcore.Entry, fields []zapcore.Field) (*buffer.Buffer, error) {
 	entry.Message = escapeControl(entry.Message)
-	return e.Encoder.EncodeEntry(entry, fields)
+	line, err := e.Encoder.EncodeEntry(entry, fields)
+	// The fields are JSON, where zap escapes only the ASCII control characters,
+	// and not even DEL. The line itself has a color and the final line break.
+	isLeft := func(r rune) bool { return r >= 0x7f && isConsoleControl(r) }
+	if err == nil && bytes.ContainsFunc(line.Bytes(), isLeft) {
+		escaped := escape(line.String(), isLeft)
+		line.Reset()
+		line.AppendString(escaped)
+	}
+	return line, err
 }
 
 // escapeControl writes control characters the way Go source does, \n for a
 // line break. Tabs stay, and line breaks at the end are dropped.
 func escapeControl(s string) string {
-	s = strings.TrimRight(s, "\r\n")
-	if !strings.ContainsFunc(s, isConsoleControl) {
+	return escape(strings.TrimRight(s, "\r\n"), isConsoleControl)
+}
+
+func escape(s string, special func(rune) bool) string {
+	if !strings.ContainsFunc(s, special) {
 		return s
 	}
 	var out strings.Builder
 	for _, r := range s {
-		if isConsoleControl(r) {
+		if special(r) {
 			quoted := strconv.QuoteRune(r)
 			out.WriteString(quoted[1 : len(quoted)-1])
 		} else {

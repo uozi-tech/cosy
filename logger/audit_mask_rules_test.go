@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -44,7 +45,7 @@ func TestAuditMaskRulesCanBeExtended(t *testing.T) {
 	if h := decodeHeader(t, record["req_header"]); h.Get("X-Session") != "[REDACTED]" || h.Get("Authorization") != "[REDACTED]" || h.Get("Content-Type") != "application/json" {
 		t.Error(h)
 	}
-	if d := DefaultAuditMaskRules(); len(d.Contains) != 3 || len(d.Exclude) != 0 {
+	if d := DefaultAuditMaskRules(); slices.Contains(d.Contains, "ID_Number") || len(d.Exclude) != 0 {
 		t.Errorf("extending changed the defaults: %+v", d)
 	}
 }
@@ -54,6 +55,27 @@ func TestAuditMaskRulesCanBeReplaced(t *testing.T) {
 	_, record := auditOf(t, nil, maskProbe(), echo)
 	if strings.Contains(record["req_url"]+record["req_body"]+record["resp_body"]+record["req_header"], "REDACTED") {
 		t.Errorf("empty rules still mask: %v", record)
+	}
+}
+
+func TestAuditCanRecordFurtherBodyTypes(t *testing.T) {
+	rules := DefaultAuditMaskRules()
+	rules.BodyTypes = []string{"text/*", "Application/XML"}
+	setMaskRules(t, rules)
+	for contentType, want := range map[string]string{
+		"text/plain; charset=utf-8": `<a token="[REDACTED]">text</a>`,
+		"application/xml":           `<a token="[REDACTED]">text</a>`,
+		"application/octet-stream":  `[body skipped: application/octet-stream, 24 bytes]`,
+	} {
+		req := httptest.NewRequest(http.MethodPost, "/route/1", strings.NewReader(`<a token="leak">text</a>`))
+		req.Header.Set("Content-Type", contentType)
+		_, record := auditOf(t, nil, req, func(c *gin.Context) {
+			body, _ := c.GetRawData()
+			c.Data(http.StatusOK, contentType, body)
+		})
+		if record["req_body"] != want || record["resp_body"] != want {
+			t.Errorf("%s: request %q, response %q", contentType, record["req_body"], record["resp_body"])
+		}
 	}
 }
 
@@ -109,8 +131,15 @@ func TestMaskingTwiceChangesNothing(t *testing.T) {
 		`{"token":"cut`, `{"a":"{\"token\":\"cut`, `"`, `"\`, `=`, `token=`, `{"token":`, `%`, ``,
 	} {
 		for _, contentType := range []string{"application/json", "application/x-www-form-urlencoded"} {
-			once := m.body(s, contentType)
-			if twice := m.body(once, contentType); twice != once {
+			once, ok := m.body(s, contentType)
+			if !ok {
+				once = m.text(s, 0)
+			}
+			twice, ok := m.body(once, contentType)
+			if !ok {
+				twice = m.text(once, 0)
+			}
+			if twice != once {
 				t.Errorf("%s: %q, then %q", contentType, once, twice)
 			}
 		}
@@ -136,11 +165,18 @@ func TestMaskingTakesLinearTime(t *testing.T) {
 		"keys":                 strings.Repeat(`"a":`, size/4),
 		"open values":          strings.Repeat(`"token":[`, size/9),
 		"brackets":             `"token":` + strings.Repeat(`[`, size),
+		"colons":               strings.Repeat("a:", size/2),
+		"colons and spaces":    strings.Repeat("a:"+strings.Repeat(" ", 254), size/256),
+		"colons and quotes":    strings.Repeat(`a:"`, size/3),
+		"open arguments":       strings.Repeat(`token:"`, size/7),
+		"strings of JSON":      "[" + strings.Repeat(`"[\\"=\\"]",`, size/11),
+		"GraphQL in JSON":      `{"query":"` + strings.Repeat(`a:\"b\",`, size/8),
 		"unicode escapes":      `"` + strings.Repeat(`\u005c`, size/6) + `"`,
 	} {
 		for _, contentType := range []string{"application/json", "application/x-www-form-urlencoded"} {
 			start := time.Now()
-			m.body(s, contentType)
+			_, _ = m.body(s, contentType)
+			_ = m.text(s, 0)
 			if d := time.Since(start); d > time.Second {
 				t.Errorf("%s as %s: %s", name, contentType, d)
 			} else {
@@ -162,7 +198,10 @@ func FuzzMaskKeepsJSONAndHidesTheValue(f *testing.F) {
 		raw, _ := json.Marshal(doc)
 		nested, _ := json.Marshal(map[string]any{"n": string(raw)})
 		for _, s := range []string{string(raw), string(nested)} {
-			masked := currentAuditMask.Load().body(s, "application/json")
+			masked, ok := currentAuditMask.Load().body(s, "application/json")
+			if !ok {
+				t.Fatalf("%s was not taken for JSON", s)
+			}
 			if !json.Valid([]byte(masked)) {
 				t.Fatalf("%s became %s", s, masked)
 			}

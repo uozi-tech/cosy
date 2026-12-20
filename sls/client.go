@@ -108,11 +108,12 @@ func (c *Client) doContext(ctx context.Context, method, project, logstore, uri s
 
 	if resp.StatusCode != http.StatusOK {
 		respBody, _ := io.ReadAll(io.LimitReader(resp.Body, maxErrorBytes))
-		slsErr := &Error{HTTPCode: int32(resp.StatusCode)}
+		slsErr := &Error{}
 		if json.Unmarshal(respBody, slsErr) != nil {
 			slsErr.Code = "Unknown"
 			slsErr.Message = string(respBody)
 		}
+		slsErr.HTTPCode = int32(resp.StatusCode)
 		slsErr.RequestID = resp.Header.Get("x-log-requestid")
 		return nil, slsErr
 	}

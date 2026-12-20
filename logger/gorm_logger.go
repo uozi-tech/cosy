@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"log"
 	"os"
+	"regexp"
 	"time"
 
 	"github.com/gin-gonic/gin"
@@ -125,16 +126,24 @@ func (l *GormLogger) Error(ctx context.Context, msg string, data ...any) {
 	}
 }
 
-// ParamsFilter implements gorm.ParamsFilter. ParameterizedQueries works as with
-// GORM's default logger; in release mode the values, among them password hashes
-// and tokens, are left out as well unless [log] ShowSQLValues is set.
+// hidesValues reports whether statements are logged without their values: with
+// ParameterizedQueries, as in GORM's default logger, and in release mode, where
+// the values, among them password hashes and tokens, need [log] ShowSQLValues.
+func (l *GormLogger) hidesValues() bool {
+	return l.Config.ParameterizedQueries ||
+		settings.ServerSettings.RunMode == gin.ReleaseMode && !settings.LogSettings.ShowSQLValues
+}
+
+// ParamsFilter implements gorm.ParamsFilter.
 func (l *GormLogger) ParamsFilter(ctx context.Context, sql string, params ...any) (string, []any) {
-	hidden := settings.ServerSettings.RunMode == gin.ReleaseMode && !settings.LogSettings.ShowSQLValues
-	if l.Config.ParameterizedQueries || hidden {
+	if l.hidesValues() {
 		return sql, nil
 	}
 	return sql, params
 }
+
+// barePlaceholder is what GORM makes of $1 when it has no value for it.
+var barePlaceholder = regexp.MustCompile(`\$(\d+)\$`)
 
 // Trace implements the gormlogger.Interface interface
 func (l *GormLogger) Trace(ctx context.Context, begin time.Time, fc func() (string, int64), err error) {
@@ -144,47 +153,45 @@ func (l *GormLogger) Trace(ctx context.Context, begin time.Time, fc func() (stri
 
 	elapsed := time.Since(begin)
 	sql, affected := fc()
+
+	// note is what the line says about the statement, if anything.
+	var level zapcore.Level
+	var format, note string
+	switch {
+	case err != nil && l.LogLevel >= gormlogger.Error && (!errors.Is(err, gormlogger.ErrRecordNotFound) || !l.IgnoreRecordNotFoundError):
+		level, format, note = zapcore.ErrorLevel, l.traceErrStr, err.Error()
+	case elapsed > l.SlowThreshold && l.SlowThreshold != 0 && l.LogLevel >= gormlogger.Warn:
+		level, format, note = zapcore.WarnLevel, l.traceWarnStr, fmt.Sprintf("SLOW SQL >= %v", l.SlowThreshold)
+	case l.LogLevel == gormlogger.Info:
+		level, format = zapcore.InfoLevel, l.traceStr
+	default:
+		return
+	}
+
 	ms := float64(elapsed.Nanoseconds()) / 1e6
 	var rows any = affected
 	if affected == -1 {
 		rows = "-"
 	}
-
+	if l.hidesValues() {
+		sql = barePlaceholder.ReplaceAllString(sql, "$$$1")
+	}
 	// The caller location (skipping gorm internal and logger files) is only
 	// resolved for statements that are actually logged.
-	var caller string
-	var logLevel zapcore.Level
-	var message string
-	sessionLogger := sessionLoggerFromContext(ctx)
+	caller := fileWithLineNum()
 
-	switch {
-	case err != nil && l.LogLevel >= gormlogger.Error && (!errors.Is(err, gormlogger.ErrRecordNotFound) || !l.IgnoreRecordNotFoundError):
-		caller = fileWithLineNum()
-		logLevel = zapcore.ErrorLevel
-		if sessionLogger == nil {
-			l.Printf(l.traceErrStr, caller, escapeControl(err.Error()), ms, rows, escapeControl(sql))
+	if sessionLogger := sessionLoggerFromContext(ctx); sessionLogger != nil {
+		if note != "" {
+			note += " "
 		}
-		message = fmt.Sprintf("[%.3fms] [rows:%v] %s %s", ms, rows, err, sql)
-	case elapsed > l.SlowThreshold && l.SlowThreshold != 0 && l.LogLevel >= gormlogger.Warn:
-		caller = fileWithLineNum()
-		logLevel = zapcore.WarnLevel
-		slowLog := fmt.Sprintf("SLOW SQL >= %v", l.SlowThreshold)
-		if sessionLogger == nil {
-			l.Printf(l.traceWarnStr, caller, slowLog, ms, rows, escapeControl(sql))
-		}
-		message = fmt.Sprintf("[%.3fms] [rows:%v] %s %s", ms, rows, slowLog, sql)
-	case l.LogLevel == gormlogger.Info:
-		caller = fileWithLineNum()
-		logLevel = zapcore.InfoLevel
-		if sessionLogger == nil {
-			l.Printf(l.traceStr, caller, ms, rows, escapeControl(sql))
-		}
-		message = fmt.Sprintf("[%.3fms] [rows:%v] %s", ms, rows, sql)
+		sessionLogger.logSQL(level, fmt.Sprintf("[%.3fms] [rows:%v] %s%s", ms, rows, note, sql), caller)
+		return
 	}
-
-	if sessionLogger != nil && message != "" {
-		sessionLogger.logSQL(logLevel, message, caller)
+	args := []any{caller}
+	if level != zapcore.InfoLevel {
+		args = append(args, escapeControl(note))
 	}
+	l.Printf(format, append(args, ms, rows, escapeControl(sql))...)
 }
 
 func sessionLoggerFromContext(ctx context.Context) *SessionLogger {

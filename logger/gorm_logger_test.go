@@ -113,7 +113,7 @@ func TestAuditMiddlewareLimitsResponseCapture(t *testing.T) {
 	router := gin.New()
 	router.Use(AuditMiddleware(func(_ *gin.Context, logMap map[string]string) { done <- logMap }))
 	router.GET("/large", func(c *gin.Context) {
-		c.String(http.StatusOK, strings.Repeat("x", maxAuditBodyBufferSize*2))
+		c.JSON(http.StatusOK, strings.Repeat("x", maxAuditBodyBufferSize*2))
 	})
 
 	recorder := httptest.NewRecorder()

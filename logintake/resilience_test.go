@@ -167,3 +167,31 @@ func TestDiagnosticsStayOnOneLine(t *testing.T) {
 		t.Errorf("%q", out)
 	}
 }
+
+func TestSpillerStartsAgainAfterAPanic(t *testing.T) {
+	srv, _ := hangingServer(t)
+	diag := &syncBuffer{}
+	cfg := testConfig(srv.URL, diag)
+	cfg.SpoolDir = t.TempDir()
+	cfg.MaxBatchLines = 10
+	cfg.MaxQueueBytes = 4 * 1024
+	s := mustNew(t, cfg)
+
+	// Without its stream every write of the spool panics.
+	setStream := func(stream *Stream) {
+		s.spool.mu.Lock()
+		defer s.spool.mu.Unlock()
+		s.spool.stream = stream
+	}
+	setStream(nil)
+	sendN(s, 0, 100)
+	eventually(t, "the loss", func() bool { return s.Stats().DroppedSpoolFull > 0 })
+	eventually(t, "the memory limit", func() bool { return s.Stats().QueuedBytes <= cfg.MaxQueueBytes })
+	if !strings.Contains(diag.String(), "spooling panicked") {
+		t.Errorf("diagnostics: %q", diag.String())
+	}
+
+	setStream(s)
+	sendN(s, 100, 100)
+	eventually(t, "a spooled batch", func() bool { return s.Stats().SpooledBatches > 0 })
+}

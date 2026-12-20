@@ -178,3 +178,19 @@ func TestAFullQueueIsNotReportedPerLog(t *testing.T) {
 		t.Errorf("console: %s", out)
 	}
 }
+
+func TestLinesAfterSyncAreQuiet(t *testing.T) {
+	_, srv := captureRemotes(t)
+	console := captureConsole(t)
+	realProducers(t, srv)
+	configureRemotes(t, srv, true, false)
+	session := NewSessionLogger(context.Background())
+	Sync()
+
+	Info("after sync")
+	session.Info("session after sync")
+	LogPanicWithContext(context.Background(), "boom")
+	if out := console(); strings.Count(out, "\n") != 2 || strings.Contains(out, "write error") {
+		t.Errorf("console: %s", out)
+	}
+}

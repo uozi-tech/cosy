@@ -2,6 +2,7 @@ package logger
 
 import (
 	"encoding/json"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -84,41 +85,120 @@ func TestAuditMasksBodies(t *testing.T) {
 	for name, c := range map[string]struct {
 		contentType, body, want string
 	}{
-		"any case":            {jsonType, `{"PASSWORD" : "leak", "ok":1}`, `{"PASSWORD" : "[REDACTED]", "ok":1}`},
-		"part of a name":      {jsonType, `{"new_password_2":"leak"}`, `{"new_password_2":"[REDACTED]"}`},
-		"escaped name":        {jsonType, `{"pass\u0077ord":"leak"}`, `{"pass\u0077ord":"[REDACTED]"}`},
-		"escaped quote":       {jsonType, `{"token":"a\"leak","b":"c"}`, `{"token":"[REDACTED]","b":"c"}`},
-		"number and null":     {jsonType, `{"token":123456,"secret":null}`, `{"token":"[REDACTED]","secret":"[REDACTED]"}`},
-		"object and array":    {jsonType, `{"token":{"a":["]leak"]},"secrets":["leak",{"b":"}leak"}],"c":1}`, `{"token":"[REDACTED]","secrets":"[REDACTED]","c":1}`},
-		"in an array":         {jsonType, `[{"token":"leak"},{"token":"leak"}]`, `[{"token":"[REDACTED]"},{"token":"[REDACTED]"}]`},
-		"JSON in a string":    {jsonType, `{"payload":"{\"password\":\"leak\",\"a\":1}"}`, `{"payload":"{\"password\":\"[REDACTED]\",\"a\":1}"}`},
-		"URL in a string":     {jsonType, `{"url":"https://a.b/c?token=leak\u0026x=1"}`, `{"url":"https://a.b/c?token=%5BREDACTED%5D&x=1"}`},
-		"value is no name":    {jsonType, `{"type":"password","a":"token"}`, `{"type":"password","a":"token"}`},
-		"lines of JSON":       {"text/event-stream", "data: {\"token\":\"leak\"}\n\ndata: {\"token\":\"leak\"}\n", "data: {\"token\":\"[REDACTED]\"}\n\ndata: {\"token\":\"[REDACTED]\"}\n"},
-		"after a stray quote": {"text/plain", `5" screen {"token":"leak"}`, `5" screen {"token":"[REDACTED]"}`},
-		"form":                {form, `user=a+b&password=le ak;leak&x=1`, `user=a+b&password=%5BREDACTED%5D&x=1`},
-		"form, encoded name":  {form, `pass%77ord=leak&user%5Btoken%5D=leak`, `pass%77ord=%5BREDACTED%5D&user%5Btoken%5D=%5BREDACTED%5D`},
-		"form, URL in value":  {form, `next=https%3A%2F%2Fa%2F%3Ftoken%3Dleak%26b%3D1&x=%41`, `next=https%3A%2F%2Fa%2F%3Ftoken%3D%255BREDACTED%255D%26b%3D1&x=%41`},
-		"form, JSON in value": {form, `data=%7B%22token%22%3A%22leak%22%7D`, `data=%7B%22token%22%3A%22%5BREDACTED%5D%22%7D`},
-		"JSON sent as a form": {form, `{"password":"leak","b":"a=1"}`, `{"password":"[REDACTED]","b":"a=1"}`},
-		"form without a type": {"", `user=a&password=leak`, `user=a&password=%5BREDACTED%5D`},
-		"cut value":           {jsonType, `{"a":"` + filler[:65000] + `","password":"leak` + filler, `{"a":"` + filler[:65000] + `","password":"[REDACTED]" [truncated]`},
-		"cut object":          {jsonType, `{"a":"` + filler[:65000] + `","secret":{"b":"leak` + filler, `{"a":"` + filler[:65000] + `","secret":"[REDACTED]" [truncated]`},
+		"any case":               {jsonType, `{"PASSWORD" : "leak", "ok":1}`, `{"PASSWORD" : "[REDACTED]", "ok":1}`},
+		"part of a name":         {jsonType, `{"new_password_2":"leak"}`, `{"new_password_2":"[REDACTED]"}`},
+		"escaped name":           {jsonType, `{"pass\u0077ord":"leak"}`, `{"pass\u0077ord":"[REDACTED]"}`},
+		"escaped quote":          {jsonType, `{"token":"a\"leak","b":"c"}`, `{"token":"[REDACTED]","b":"c"}`},
+		"number and null":        {jsonType, `{"token":123456,"secret":null}`, `{"token":"[REDACTED]","secret":"[REDACTED]"}`},
+		"object and array":       {jsonType, `{"token":{"a":["]leak"]},"secrets":["leak",{"b":"}leak"}],"c":1}`, `{"token":"[REDACTED]","secrets":"[REDACTED]","c":1}`},
+		"in an array":            {jsonType, `[{"token":"leak"},{"token":"leak"}]`, `[{"token":"[REDACTED]"},{"token":"[REDACTED]"}]`},
+		"a +json type":           {"application/vnd.api+json; charset=utf-8", `{"token":"leak"}`, `{"token":"[REDACTED]"}`},
+		"JSON without a type":    {"", `{"token":"leak"}`, `{"token":"[REDACTED]"}`},
+		"JSON in a string":       {jsonType, `{"payload":"{\"password\":\"leak\",\"a\":1}"}`, `{"payload":"{\"password\":\"[REDACTED]\",\"a\":1}"}`},
+		"JSON in text":           {jsonType, `{"log":"5\" got {\"password\": \"leak\", \"pwd\":1234} twice"}`, `{"log":"5\" got {\"password\": \"[REDACTED]\", \"pwd\":\"[REDACTED]\"} twice"}`},
+		"URL in a string":        {jsonType, `{"url":"https://a.b/c?token=leak\u0026x=1"}`, `{"url":"https://a.b/c?token=%5BREDACTED%5D&x=1"}`},
+		"empty pair at the end":  {jsonType, `{"url":"/c?token=","b":"c"}`, `{"url":"/c?token=%5BREDACTED%5D","b":"c"}`},
+		"quoted attribute":       {jsonType, `{"xml":"<login user=\"bob\" password=\"le ak\" pwd = 'le ak'/>"}`, `{"xml":"<login user=\"bob\" password=\"[REDACTED]\" pwd = '[REDACTED]'/>"}`},
+		"GraphQL":                {jsonType, `{"query":"mutation { login(user: \"bob\", password: \"le\\\"ak\", id: 5) { token } }"}`, `{"query":"mutation { login(user: \"bob\", password: \"[REDACTED]\", id: 5) { token } }"}`},
+		"GraphQL input":          {jsonType, `{"query":"{ a(in: {apiKey:\"leak\", b: \"c\"}, tokens: [\"leak\"], credentials: {pass: \"leak\"}, secret: \"\"\"le\"ak\"\"\") }"}`, `{"query":"{ a(in: {apiKey:\"[REDACTED]\", b: \"c\"}, tokens: \"[REDACTED]\", credentials: \"[REDACTED]\", secret: \"[REDACTED]\") }"}`},
+		"prose":                  {jsonType, `{"message":"invalid token: signature expired"}`, `{"message":"invalid token: signature expired"}`},
+		"value is no name":       {jsonType, `{"type":"password","a":"token"}`, `{"type":"password","a":"token"}`},
+		"form":                   {form, `user=a+b&password=le ak;leak&x=1`, `user=a+b&password=%5BREDACTED%5D&x=1`},
+		"form, encoded name":     {form, `pass%77ord=leak&user%5Btoken%5D=leak`, `pass%77ord=%5BREDACTED%5D&user%5Btoken%5D=%5BREDACTED%5D`},
+		"form, URL in value":     {form, `next=https%3A%2F%2Fa%2F%3Ftoken%3Dleak%26b%3D1&x=%41`, `next=https%3A%2F%2Fa%2F%3Ftoken%3D%255BREDACTED%255D%26b%3D1&x=%41`},
+		"form, JSON in value":    {form, `data=%7B%22token%22%3A%22leak%22%7D`, `data=%7B%22token%22%3A%22%5BREDACTED%5D%22%7D`},
+		"form, broken escape":    {form, `data=%7B%22token%22%3A%22leak%22%7D%`, `data=%7B%22token%22%3A%22%5BREDACTED%5D%22%7D%25`},
+		"JSON sent as a form":    {form, `{"password":"leak","b":"a=1"}`, `{"password":"[REDACTED]","b":"a=1"}`},
+		"cut value":              {jsonType, `{"a":"` + filler[:65000] + `","password":"leak` + filler, `{"a":"` + filler[:65000] + `","password":"[REDACTED]" [truncated]`},
+		"cut object":             {jsonType, `{"a":"` + filler[:65000] + `","secret":{"b":"leak` + filler, `{"a":"` + filler[:65000] + `","secret":"[REDACTED]" [truncated]`},
+		"XML":                    {"application/xml", `<a><password>leak</password></a>`, `[body skipped: application/xml, 32 bytes]`},
+		"raw GraphQL":            {"application/graphql", `{ a(password: "leak") }`, `[body skipped: application/graphql, 23 bytes]`},
+		"plain text":             {"text/plain; charset=utf-8", `password: leak`, `[body skipped: text/plain, 14 bytes]`},
+		"YAML":                   {"text/yaml", `password: leak`, `[body skipped: text/yaml, 14 bytes]`},
+		"events":                 {"text/event-stream", "data: {}\n\n", `[body skipped: text/event-stream, 10 bytes]`},
+		"multipart, no type":     {"", "--b\r\nContent-Disposition: form-data; name=\"password\"\r\n\r\nleak\r\n--b--", `[body skipped: no Content-Type, 67 bytes]`},
+		"form without a type":    {"", `user=a&password=leak`, `[body skipped: no Content-Type, 20 bytes]`},
+		"YAML that claims JSON":  {jsonType, `password: leak`, `[body skipped: malformed application/json, 14 bytes]`},
+		"loose JSON":             {jsonType, `{password: leak}`, `[body skipped: malformed application/json, 16 bytes]`},
+		"YAML that claims form":  {form, "password: leak\nb: a=1", `[body skipped: malformed application/x-www-form-urlencoded, 21 bytes]`},
+		"large, of another type": {"image/png", filler + "x", `[body skipped: image/png, 65537 bytes]`},
+		"empty":                  {"image/png", "", ""},
 	} {
 		t.Run(name, func(t *testing.T) {
 			req := httptest.NewRequest(http.MethodPost, "/route/1", strings.NewReader(c.body))
 			if c.contentType != "" {
 				req.Header.Set("Content-Type", c.contentType)
 			}
-			req.Header.Set("X-Original", c.contentType)
-			_, record := auditOf(t, keepRecord, req, echo)
-			if record["req_body"] != c.want {
-				t.Errorf("\n got %.200s … %s\nwant %.200s", record["req_body"], tail(record["req_body"]), c.want)
-			}
-			if strings.Contains(record["resp_body"], "leak") && c.contentType != form {
-				t.Errorf("response %s", tail(record["resp_body"]))
+			_, record := auditOf(t, keepRecord, req, func(c *gin.Context) {
+				body, _ := io.ReadAll(c.Request.Body)
+				if contentType := c.GetHeader("Content-Type"); contentType != "" {
+					c.Header("Content-Type", contentType)
+				}
+				_, _ = c.Writer.Write(body)
+			})
+			for _, field := range []string{"req_body", "resp_body"} {
+				if record[field] != c.want {
+					t.Errorf("%s\n got %.300s … %s\nwant %.300s", field, record[field], tail(record[field]), c.want)
+				}
 			}
 		})
+	}
+}
+
+// What only a header can carry: a quoted value, cut or not.
+func TestAuditMasksParametersOfAHeader(t *testing.T) {
+	m := newAuditMask(DefaultAuditMaskRules())
+	for value, want := range map[string]string{
+		`Digest user="bob", password="le ak"`:      `Digest user="bob", password="[REDACTED]"`,
+		`a='1', password='le ak', b=2`:             `a='1', password='[REDACTED]', b=2`,
+		`password="le\"ak"; b="c"`:                 `password="[REDACTED]"; b="c"`,
+		`password="leak`:                           `password="[REDACTED]"`,
+		`{\"password\":\"leak\",\"b\":\"c\"}`:      `{\"password\":\"[REDACTED]\",\"b\":\"c\"}`,
+		`/a?token=leak&b=1`:                        `/a?token=%5BREDACTED%5D&b=1`,
+		`{"token":"leak"}`:                         `{"token":"[REDACTED]"}`,
+		`https://a.b:80/c?d=e`:                     `https://a.b:80/c?d=e`,
+		`for=192.0.2.1;proto=http;host="a:80"`:     `for=192.0.2.1;proto=http;host="a:80"`,
+		`Mozilla/5.0 (X11; rv:1.0) Gecko/2010 a:b`: `Mozilla/5.0 (X11; rv:1.0) Gecko/2010 a:b`,
+	} {
+		got := decodeHeader(t, m.header(http.Header{"X-Value": {value}})).Get("X-Value")
+		if got != want {
+			t.Errorf("%s\n got %s\nwant %s", value, got, want)
+		}
+	}
+}
+
+func TestDefaultAuditMaskRules(t *testing.T) {
+	m := newAuditMask(DefaultAuditMaskRules())
+	header := http.Header{}
+	hidden := []string{
+		"Authorization", "Proxy-Authorization", "X-Forwarded-Authorization", "Cookie", "Set-Cookie",
+		"Sec-Websocket-Protocol", "X-Api-Key", "Apikey", "X-Auth-Token", "X-Jwt-Assertion",
+	}
+	shown := []string{"Content-Type", "X-Request-Id", "X-Signature", "Sec-Websocket-Key", "Accept"}
+	for _, name := range append(hidden, shown...) {
+		header.Set(name, "value")
+	}
+	masked := decodeHeader(t, m.header(header))
+	for _, name := range hidden {
+		if masked.Get(name) != maskedValue {
+			t.Errorf("header %s is shown", name)
+		}
+	}
+	for _, name := range shown {
+		if masked.Get(name) != "value" {
+			t.Errorf("header %s is hidden", name)
+		}
+	}
+	for _, name := range []string{"password", "userPassword", "passwd", "db_pwd", "access_token", "clientSecret", "api_key", "apiKey",
+		"API-KEY", "authorization", "credential", "aws_credentials", "private_key", "privateKey", "jwt", "id_jwt"} {
+		if !m.hides(name) {
+			t.Errorf("%s is shown", name)
+		}
+	}
+	for _, name := range []string{"code", "sig", "signature", "key", "public_key", "author", "name", "state"} {
+		if m.hides(name) {
+			t.Errorf("%s is hidden", name)
+		}
 	}
 }
 
@@ -128,7 +208,9 @@ func TestAuditMasksACutStringOfJSON(t *testing.T) {
 	for cut := range 40 {
 		// Every way to cut the escapes around the field.
 		body := string(outer[:65020+cut])
-		_, record := auditOf(t, keepRecord, httptest.NewRequest(http.MethodPost, "/route/1", strings.NewReader(body)), echo)
+		req := httptest.NewRequest(http.MethodPost, "/route/1", strings.NewReader(body))
+		req.Header.Set("Content-Type", "application/json")
+		_, record := auditOf(t, keepRecord, req, echo)
 		if strings.Contains(record["req_body"], "leak") {
 			t.Fatalf("cut at %d: %s", cut, tail(record["req_body"]))
 		}
