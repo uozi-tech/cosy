@@ -4,8 +4,7 @@
 当前方法不提供项目级简化。
 :::
 
-一般情况下，使用下面的方法即可软删除记录，
-如果请求的查询参数中携带 `permanent=true` 参数，那么就会彻底删除记录。
+一般情况下，使用下面的方法即可软删除记录：
 ```go
 type batchDeleteStruct[T] struct {
    IDs     []string `json:"ids"`
@@ -15,7 +14,15 @@ func BatchDestroy(c *gin.Context) {
     core := cosy.Core[model.User](c).BatchDestroy()
 }
 ```
-如果默认情况下就想彻底删除记录，请使用下面的方法：
+自 `v1.38.0` 起，`permanent=true` 参数默认不生效（会被忽略，只进行软删除）。需要让客户端通过该参数彻底删除记录时，请显式开启：
+
+```go
+func BatchDestroy(c *gin.Context) {
+    cosy.Core[model.User](c).AllowPermanentDelete().BatchDestroy()
+}
+```
+
+如果默认情况下就想彻底删除记录，请使用下面的方法，它不需要开启上面的选项：
 
 ```go
 func BatchDestroy(c *gin.Context) {
@@ -57,9 +64,15 @@ flowchart TD
 
 也可以在 `GormScope` 中限制 SQL 查询条件来阻止越权的删除操作。
 
+使用 `WithTransaction()` 时，在 `ExecutedHook` 中调用 `ctx.AbortWithError` 会回滚这次删除。自 `v1.38.0` 起，提交事务失败时接口会返回错误，而不是成功。
+
 ## BatchEffectedIDs
 前端传递的 ID 列表，可以在 BeforeExecuteHook 和 ExecutedHook 中使用。
 
 ```go
-ctx.BatchEffectedIDs []uint64
+ctx.BatchEffectedIDs []string
 ```
+
+自 `v1.38.0` 起，在默认构建和 `sonyflake_str` 构建中，`ids` 的每一项都必须是十进制整数（不能有前导零、符号或小数点），否则返回 406，`errors.ids` 为 `invalid`。之前 `0x1`、`01` 会被当作 1，非法值会被当作 0。该规则同样适用于批量更新和批量恢复。
+
+钩子可以从 `ctx.BatchEffectedIDs` 中移除不允许操作的 ID，全部移除后不会删除任何记录。

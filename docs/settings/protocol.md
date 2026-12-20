@@ -83,6 +83,10 @@ server:
 }
 ```
 
+::: tip
+示例中的 `RunMode = debug` 用于开发环境。自 v1.38.0 起，不写 `RunMode` 时使用 `release`，生产环境请使用 `release`，区别见[运行模式](./start#运行模式)。
+:::
+
 ## 配置参数说明
 
 | 参数 | 类型 | 默认值 | 描述 |
@@ -90,8 +94,12 @@ server:
 | `EnableHTTPS` | bool | `false` | 是否启用 HTTPS 协议 |
 | `SSLCert` | string | `""` | SSL 证书文件路径 |
 | `SSLKey` | string | `""` | SSL 密钥文件路径 |
-| `EnableH2` | bool | `true` | 是否启用 HTTP/2 支持 |
+| `EnableH2` | bool | `false` | 是否启用 HTTP/2 支持 |
 | `EnableH3` | bool | `false` | 是否启用 HTTP/3 支持 |
+
+::: warning 自 v1.38.0 起
+`EnableH2 = false`（默认值）会真正关闭 HTTP/2。此前只提供 HTTP/2 的客户端仍然可以连上，同时支持 HTTP/1.1 的客户端（例如浏览器）用的是 HTTP/1.1。如果有只支持 HTTP/2 的客户端，请设为 `true`。
+:::
 
 ## 协议说明
 
@@ -109,6 +117,9 @@ server:
 - 需要启用 HTTPS 和 TLS 1.3
 - 基于 QUIC 协议，使用 UDP
 - 提供最佳性能和延迟
+- 使用与 TCP 监听器相同的端口号，因此不能与 unix socket 一起使用
+
+自 v1.38.0 起，启用 HTTP/3 后，其他协议的响应会带上 `Alt-Svc` 响应头，客户端由此得知可以改用 HTTP/3。响应头里的端口是服务器监听的端口，如果经过端口映射，请让外部使用相同的 UDP 端口，或者在处理函数里用 `c.Header("Alt-Svc", ...)` 覆盖。
 
 ## 功能特性
 
@@ -155,7 +166,7 @@ EnableH3 = false
 
 1. **TLS ALPN**: 客户端和服务器通过 TLS Application-Layer Protocol Negotiation 协商协议
 2. **固定优先级**: 协议优先级固定为 h3 -> h2 -> h1
-3. **严格模式**: 如果配置的协议无法启动（如缺少 TLS 配置），服务器将报错而不是降级
+3. **严格模式**: 如果配置的协议无法启动（如缺少 TLS 配置、HTTP/3 的 UDP 端口被占用），应用会记录错误并以状态码 1 退出，而不是降级。自 v1.38.0 起，运行过程中某个协议的服务器异常停止时也是如此；此前只会记录日志，进程仍在运行但不再提供服务
 
 ## HTTPS 和 TLS 配置
 

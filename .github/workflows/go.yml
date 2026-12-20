@@ -26,12 +26,16 @@ on:
 permissions:
   contents: read
 
+env:
+  # renovate: datasource=go depName=golang.org/x/vuln
+  GOVULNCHECK_VERSION: v1.11.0
+
 jobs:
   test:
     runs-on: ubuntu-latest
     services:
       postgres:
-        image: postgres:latest
+        image: postgres:19.0
         env:
           POSTGRES_DB: drone
           POSTGRES_USER: drone
@@ -41,17 +45,17 @@ jobs:
         options: >-
           --health-cmd="pg_isready -U drone" --health-interval=5s --health-timeout=5s --health-retries=5
       redis:
-        image: redis:latest
+        image: redis:8.12.2
         ports:
           - 6379:6379
         options: >-
           --health-cmd="redis-cli ping" --health-interval=5s --health-timeout=5s --health-retries=5
 
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - name: Set up Go
-        uses: actions/setup-go@v7
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: go.mod
 
@@ -80,6 +84,16 @@ jobs:
         run: |
           go test -coverprofile=coverage.out ./...
 
+      # ./... compiles neither the other settings formats nor the other id types
+      - name: Run tests behind build tags
+        run: |
+          for tag in yaml_settings toml_settings json_settings; do
+            go test -tags "$tag" ./settings
+          done
+          for tag in uuid cuid2 sonyflake_str; do
+            go test -tags "$tag" . ./model
+          done
+
       - name: Display test coverage
         run: go tool cover -func=coverage.out
 
@@ -87,15 +101,15 @@ jobs:
     name: Vulnerability scan
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - name: Set up Go
-        uses: actions/setup-go@v7
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: go.mod
 
       - name: Install govulncheck
-        run: go install golang.org/x/vuln/cmd/govulncheck@latest
+        run: go install golang.org/x/vuln/cmd/govulncheck@${GOVULNCHECK_VERSION}
 
       - name: Run govulncheck
         run: govulncheck ./...
@@ -114,10 +128,10 @@ jobs:
           - package: ./internal/rulecheck
             target: FuzzValidateMapNeverPanics
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - name: Set up Go
-        uses: actions/setup-go@v7
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: go.mod
 

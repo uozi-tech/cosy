@@ -1,6 +1,8 @@
 package structcodec
 
 import (
+	"encoding/json"
+	"errors"
 	"fmt"
 	"math"
 	"reflect"
@@ -61,30 +63,25 @@ func compileValueDecoder(typ reflect.Type) valueDecoder {
 		return func(dst unsafe.Pointer, input any, path string) error {
 			switch number := input.(type) {
 			case float64:
-				reflect.NewAt(typ, dst).Elem().SetInt(floatToInt64(number))
-				return nil
+				return setIntFromFloat(reflect.NewAt(typ, dst).Elem(), number, path)
 			case int:
-				reflect.NewAt(typ, dst).Elem().SetInt(int64(number))
-				return nil
+				return setInt(reflect.NewAt(typ, dst).Elem(), int64(number), path)
 			case int64:
-				reflect.NewAt(typ, dst).Elem().SetInt(number)
-				return nil
+				return setInt(reflect.NewAt(typ, dst).Elem(), number, path)
 			}
 			return generic(dst, input, path)
 		}
 	case reflect.Uint, reflect.Uint8, reflect.Uint16, reflect.Uint32, reflect.Uint64, reflect.Uintptr:
 		return func(dst unsafe.Pointer, input any, path string) error {
 			if number, ok := input.(float64); ok {
-				reflect.NewAt(typ, dst).Elem().SetUint(uint64(number))
-				return nil
+				return setUintFromFloat(reflect.NewAt(typ, dst).Elem(), number, path)
 			}
 			return generic(dst, input, path)
 		}
 	case reflect.Float32, reflect.Float64:
 		return func(dst unsafe.Pointer, input any, path string) error {
 			if number, ok := input.(float64); ok {
-				reflect.NewAt(typ, dst).Elem().SetFloat(number)
-				return nil
+				return setFloat(reflect.NewAt(typ, dst).Elem(), number, path)
 			}
 			return generic(dst, input, path)
 		}
@@ -274,7 +271,7 @@ func decodeBoolValue(input, target reflect.Value, path string) error {
 		}
 		value, err := strconv.ParseBool(input.String())
 		if err != nil {
-			return fmt.Errorf("cannot parse '%s' as bool: %s", path, err)
+			return unparsable(path, "bool", err)
 		}
 		target.SetBool(value)
 	default:
@@ -286,11 +283,14 @@ func decodeBoolValue(input, target reflect.Value, path string) error {
 func decodeIntValue(input, target reflect.Value, path string) error {
 	switch input.Kind() {
 	case reflect.Int, reflect.Int8, reflect.Int16, reflect.Int32, reflect.Int64:
-		target.SetInt(input.Int())
+		return setInt(target, input.Int(), path)
 	case reflect.Uint, reflect.Uint8, reflect.Uint16, reflect.Uint32, reflect.Uint64, reflect.Uintptr:
-		target.SetInt(int64(input.Uint()))
+		if input.Uint() > math.MaxInt64 {
+			return unparsable(path, "int", strconv.ErrRange)
+		}
+		return setInt(target, int64(input.Uint()), path)
 	case reflect.Float32, reflect.Float64:
-		target.SetInt(floatToInt64(input.Float()))
+		return setIntFromFloat(target, input.Float(), path)
 	case reflect.Bool:
 		if input.Bool() {
 			target.SetInt(1)
@@ -304,7 +304,7 @@ func decodeIntValue(input, target reflect.Value, path string) error {
 		}
 		value, err := strconv.ParseInt(text, 0, target.Type().Bits())
 		if err != nil {
-			return fmt.Errorf("cannot parse '%s' as int: %s", path, err)
+			return unparsable(path, "int", err)
 		}
 		target.SetInt(value)
 	default:
@@ -313,32 +313,59 @@ func decodeIntValue(input, target reflect.Value, path string) error {
 	return nil
 }
 
-// floatToInt64 makes the otherwise implementation-specific conversion of
-// out-of-range floating-point values deterministic. In particular,
-// float64(math.MaxInt64) rounds to 1<<63, so converting it directly can yield
-// math.MinInt64 on amd64 instead of the saturating result callers expect.
-func floatToInt64(value float64) int64 {
-	const limit = float64(uint64(1) << 63)
-	switch {
-	case math.IsNaN(value):
-		return 0
-	case value >= limit:
-		return math.MaxInt64
-	case value <= -limit:
-		return math.MinInt64
-	default:
-		return int64(value)
+func setInt(target reflect.Value, value int64, path string) error {
+	if target.OverflowInt(value) {
+		return unparsable(path, "int", strconv.ErrRange)
 	}
+	target.SetInt(value)
+	return nil
+}
+
+// setIntFromFloat checks the range first (NaN is in none): what converting a
+// float64 outside of it yields depends on the architecture. A fraction is cut
+// off.
+func setIntFromFloat(target reflect.Value, value float64, path string) error {
+	const limit = float64(1 << 63)
+	if !(value >= -limit && value < limit) {
+		return unparsable(path, "int", strconv.ErrRange)
+	}
+	return setInt(target, int64(value), path)
+}
+
+func setUint(target reflect.Value, value uint64, path string) error {
+	if target.OverflowUint(value) {
+		return unparsable(path, "uint", strconv.ErrRange)
+	}
+	target.SetUint(value)
+	return nil
+}
+
+func setUintFromFloat(target reflect.Value, value float64, path string) error {
+	if !(value > -1 && value < float64(1<<64)) {
+		return unparsable(path, "uint", strconv.ErrRange)
+	}
+	return setUint(target, uint64(value), path)
+}
+
+func setFloat(target reflect.Value, value float64, path string) error {
+	if target.OverflowFloat(value) {
+		return unparsable(path, "float", strconv.ErrRange)
+	}
+	target.SetFloat(value)
+	return nil
 }
 
 func decodeUintValue(input, target reflect.Value, path string) error {
 	switch input.Kind() {
 	case reflect.Int, reflect.Int8, reflect.Int16, reflect.Int32, reflect.Int64:
-		target.SetUint(uint64(input.Int()))
+		if input.Int() < 0 {
+			return unparsable(path, "uint", strconv.ErrRange)
+		}
+		return setUint(target, uint64(input.Int()), path)
 	case reflect.Uint, reflect.Uint8, reflect.Uint16, reflect.Uint32, reflect.Uint64, reflect.Uintptr:
-		target.SetUint(input.Uint())
+		return setUint(target, input.Uint(), path)
 	case reflect.Float32, reflect.Float64:
-		target.SetUint(uint64(input.Float()))
+		return setUintFromFloat(target, input.Float(), path)
 	case reflect.Bool:
 		if input.Bool() {
 			target.SetUint(1)
@@ -352,7 +379,7 @@ func decodeUintValue(input, target reflect.Value, path string) error {
 		}
 		value, err := strconv.ParseUint(text, 0, target.Type().Bits())
 		if err != nil {
-			return fmt.Errorf("cannot parse '%s' as uint: %s", path, err)
+			return unparsable(path, "uint", err)
 		}
 		target.SetUint(value)
 	default:
@@ -368,7 +395,7 @@ func decodeFloatValue(input, target reflect.Value, path string) error {
 	case reflect.Uint, reflect.Uint8, reflect.Uint16, reflect.Uint32, reflect.Uint64, reflect.Uintptr:
 		target.SetFloat(float64(input.Uint()))
 	case reflect.Float32, reflect.Float64:
-		target.SetFloat(input.Float())
+		return setFloat(target, input.Float(), path)
 	case reflect.Bool:
 		if input.Bool() {
 			target.SetFloat(1)
@@ -381,10 +408,13 @@ func decodeFloatValue(input, target reflect.Value, path string) error {
 			text = "0"
 		}
 		value, err := strconv.ParseFloat(text, target.Type().Bits())
-		if err != nil {
-			return fmt.Errorf("cannot parse '%s' as float: %s", path, err)
+		if err == nil && (math.IsNaN(value) || math.IsInf(value, 0)) { // spelled out
+			err = strconv.ErrSyntax
 		}
-		target.SetFloat(value)
+		if err != nil {
+			return unparsable(path, "float", err)
+		}
+		return setFloat(target, value, path)
 	default:
 		return unconvertible(path, target.Type(), input)
 	}
@@ -433,6 +463,9 @@ func decodeSliceValue(raw any, input, target reflect.Value, path string) error {
 	for i := 0; i < input.Len(); i++ {
 		if err := decodeReflect(input.Index(i).Interface(), result.Index(i), indexPath(path, i)); err != nil {
 			decodeErrors = appendDecodeErrors(decodeErrors, err)
+			if len(decodeErrors) == maxDecodeErrors {
+				break
+			}
 		}
 	}
 	target.Set(result)
@@ -454,6 +487,9 @@ func decodeArrayValue(raw any, input, target reflect.Value, path string) error {
 	for i := 0; i < input.Len(); i++ {
 		if err := decodeReflect(input.Index(i).Interface(), target.Index(i), indexPath(path, i)); err != nil {
 			decodeErrors = appendDecodeErrors(decodeErrors, err)
+			if len(decodeErrors) == maxDecodeErrors {
+				break
+			}
 		}
 	}
 	return combineErrors(decodeErrors)
@@ -513,10 +549,10 @@ func decodeMapValue(raw any, input, target reflect.Value, path string) error {
 
 	var decodeErrors []string
 	iterator := input.MapRange()
-	for iterator.Next() {
+	for len(decodeErrors) < maxDecodeErrors && iterator.Next() {
 		key := reflect.New(target.Type().Key()).Elem()
 		value := reflect.New(target.Type().Elem()).Elem()
-		itemPath := keyPath(path, iterator.Key())
+		itemPath := keyPath(path)
 		if err := decodeReflect(iterator.Key().Interface(), key, itemPath); err != nil {
 			decodeErrors = appendDecodeErrors(decodeErrors, err)
 			continue
@@ -544,21 +580,9 @@ func decodeTime(dst unsafe.Pointer, input any, path string) error {
 		}
 		return nil
 	}
-	value := reflect.ValueOf(input)
-	var result time.Time
-	var err error
-	switch value.Kind() {
-	case reflect.String:
-		result, err = parseTime(value.String())
-	case reflect.Float64:
-		result = time.Unix(0, int64(value.Float())*int64(time.Millisecond))
-	case reflect.Int64:
-		result = time.Unix(0, value.Int()*int64(time.Millisecond))
-	default:
-		return namedExpectedMap(path, input)
-	}
+	result, err := convertTime(reflect.ValueOf(input), path)
 	if err != nil {
-		return fmt.Errorf("error decoding '%s': %s", path, err)
+		return err
 	}
 	*(*time.Time)(dst) = result
 	return nil
@@ -581,23 +605,39 @@ func decodeTimePointer(dst unsafe.Pointer, input any, path string) error {
 		*(**time.Time)(dst) = nil
 		return nil
 	}
-	var result time.Time
-	var err error
-	switch value.Kind() {
-	case reflect.String:
-		result, err = parseTime(value.String())
-	case reflect.Float64:
-		result = time.Unix(0, int64(value.Float())*int64(time.Millisecond))
-	case reflect.Int64:
-		result = time.Unix(0, value.Int()*int64(time.Millisecond))
-	default:
-		return namedExpectedMap(path, input)
-	}
+	result, err := convertTime(value, path)
 	if err != nil {
-		return fmt.Errorf("error decoding '%s': %s", path, err)
+		return err
 	}
 	*(**time.Time)(dst) = &result
 	return nil
+}
+
+// convertTime reads a date string or a number of milliseconds since 1970.
+func convertTime(input reflect.Value, path string) (time.Time, error) {
+	var millis int64
+	switch input.Kind() {
+	case reflect.String:
+		result, err := parseTime(input.String())
+		if err != nil {
+			return time.Time{}, undecodable(path, "not a valid time")
+		}
+		return result, nil
+	case reflect.Float64:
+		if err := setIntFromFloat(reflect.ValueOf(&millis).Elem(), input.Float(), path); err != nil {
+			return time.Time{}, undecodable(path, "time out of range")
+		}
+	case reflect.Int64:
+		millis = input.Int()
+	default:
+		return time.Time{}, namedExpectedMap(path, input.Interface())
+	}
+	// A time outside these years cannot be written as JSON again
+	result := time.UnixMilli(millis)
+	if year := result.Year(); year < 0 || year > 9999 {
+		return time.Time{}, undecodable(path, "time out of range")
+	}
+	return result, nil
 }
 
 func decodeDecimal(dst unsafe.Pointer, input any, path string) error {
@@ -608,16 +648,25 @@ func decodeDecimal(dst unsafe.Pointer, input any, path string) error {
 	var err error
 	switch value := input.(type) {
 	case float64:
+		if math.IsNaN(value) || math.IsInf(value, 0) {
+			return undecodable(path, "not a valid decimal")
+		}
 		result = decimal.NewFromFloat(value)
 	case string:
 		if value != "" {
 			result, err = decimal.NewFromString(value)
 		}
+	case int64:
+		result = decimal.NewFromInt(value)
+	case uint64:
+		result = decimal.NewFromUint64(value)
+	case json.Number:
+		result, err = decimal.NewFromString(value.String())
 	default:
-		return fmt.Errorf("error decoding '%s': expected string or float64 for decimal.Decimal, got %T", path, input)
+		return undecodable(path, fmt.Sprintf("expected string or float64 for decimal.Decimal, got %T", input))
 	}
 	if err != nil {
-		return fmt.Errorf("error decoding '%s': %s", path, err)
+		return undecodable(path, "not a valid decimal")
 	}
 	*(*decimal.Decimal)(dst) = result
 	return nil
@@ -629,7 +678,7 @@ func decodeNullString(dst unsafe.Pointer, input any, path string) error {
 	}
 	value, ok := input.(string)
 	if !ok {
-		return fmt.Errorf("error decoding '%s': expected string for null.String, got %T", path, input)
+		return undecodable(path, fmt.Sprintf("expected string for null.String, got %T", input))
 	}
 	*(*null.String)(dst) = null.StringFrom(value)
 	return nil
@@ -679,7 +728,7 @@ func parsePGDate(target *pgtype.Date, value, path string) error {
 	default:
 		day, err := time.Parse(time.DateOnly, value)
 		if err != nil {
-			return fmt.Errorf("error decoding '%s': %s", path, err)
+			return undecodable(path, "not a valid date")
 		}
 		*target = pgtype.Date{Time: day, Valid: true}
 	}
@@ -692,11 +741,9 @@ func indexPath(path string, index int) string {
 	return path + "[" + strconv.Itoa(index) + "]"
 }
 
-func keyPath(path string, key reflect.Value) string {
-	if key.Kind() == reflect.String {
-		return path + "[" + key.String() + "]"
-	}
-	return fmt.Sprintf("%s[%v]", path, key.Interface())
+// keyPath does not name the key, which is part of the request.
+func keyPath(path string) string {
+	return path + "[*]"
 }
 
 // parseTime accepts RFC 3339 (with or without fractional seconds) directly —
@@ -709,6 +756,20 @@ func parseTime(text string) (time.Time, error) {
 	return cast.ToTimeInDefaultLocationE(text, nil)
 }
 
+// The errors below name the field and the types, not the value: they end up in
+// responses and logs, and the value may be a password of the wrong type.
+
 func unconvertible(path string, target reflect.Type, input reflect.Value) error {
-	return fmt.Errorf("'%s' expected type '%s', got unconvertible type '%s', value: '%v'", path, target, input.Type(), input.Interface())
+	return fmt.Errorf("'%s' expected type '%s', got unconvertible type '%s'", path, target, input.Type())
+}
+
+func unparsable(path, kind string, err error) error {
+	if numError, ok := errors.AsType[*strconv.NumError](err); ok {
+		err = numError.Err
+	}
+	return fmt.Errorf("cannot parse '%s' as %s: %s", path, kind, err)
+}
+
+func undecodable(path, reason string) error {
+	return fmt.Errorf("error decoding '%s': %s", path, reason)
 }

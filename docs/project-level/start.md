@@ -124,3 +124,27 @@ func main() {
 }
 ```
 
+## 启动与退出
+
+`cosy.Boot` 会一直运行，收到 `SIGINT`（Ctrl+C）或 `SIGTERM` 后停止接受新连接，并等待进行中的请求完成，最长等待 `ShutdownTimeoutSeconds`（默认 15 秒）。
+
+自 v1.38.0 起：
+
+- 等待期间再按一次 Ctrl+C（或再收到一次 `SIGTERM`）会立即退出。
+- 服务器启动失败，或者到时间后仍有请求没有完成时，进程以状态码 1 退出。退出前会执行 `logger.Sync()`，此前会丢失尚未发送的日志。
+- 任何一个协议的服务器启动失败或异常停止都会让进程退出，不会出现进程还在但不提供服务的情况。
+
+### 自定义监听器
+
+默认监听 `Host` 和 `Port` 指定的地址。也可以在启动前用 `cosy.SetListener` 指定监听器，自 v1.38.0 起支持 unix socket：
+
+```go
+listener, err := net.Listen("unix", "/run/app.sock")
+if err != nil {
+	log.Fatal(err)
+}
+cosy.SetListener(listener)
+cosy.Boot(cfg.ConfPath)
+```
+
+使用 unix socket 时 `cosy.TCPAddr` 为 `nil`，并且不能启用 HTTP/3。

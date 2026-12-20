@@ -13,6 +13,8 @@ import (
 	"unicode/utf8"
 
 	"github.com/go-playground/validator/v10"
+	"github.com/shopspring/decimal"
+	"github.com/uozi-tech/cosy/internal/structcodec"
 )
 
 var (
@@ -27,42 +29,43 @@ var (
 	emailRegex = regexp.MustCompile("^(?:(?:(?:(?:[a-zA-Z]|\\d|[!#\\$%&'\\*\\+\\-\\/=\\?\\^_`{\\|}~]|[\\x{00A0}-\\x{D7FF}\\x{F900}-\\x{FDCF}\\x{FDF0}-\\x{FFEF}])+(?:\\.([a-zA-Z]|\\d|[!#\\$%&'\\*\\+\\-\\/=\\?\\^_`{\\|}~]|[\\x{00A0}-\\x{D7FF}\\x{F900}-\\x{FDCF}\\x{FDF0}-\\x{FFEF}])+)*)|(?:(?:\\x22)(?:(?:(?:(?:\\x20|\\x09)*(?:\\x0d\\x0a))?(?:\\x20|\\x09)+)?(?:(?:[\\x01-\\x08\\x0b\\x0c\\x0e-\\x1f\\x7f]|\\x21|[\\x23-\\x5b]|[\\x5d-\\x7e]|[\\x{00A0}-\\x{D7FF}\\x{F900}-\\x{FDCF}\\x{FDF0}-\\x{FFEF}])|(?:(?:[\\x01-\\x09\\x0b\\x0c\\x0d-\\x7f]|[\\x{00A0}-\\x{D7FF}\\x{F900}-\\x{FDCF}\\x{FDF0}-\\x{FFEF}]))))*(?:(?:(?:\\x20|\\x09)*(?:\\x0d\\x0a))?(\\x20|\\x09)+)?(?:\\x22))))@(?:(?:(?:[a-zA-Z]|\\d|[\\x{00A0}-\\x{D7FF}\\x{F900}-\\x{FDCF}\\x{FDF0}-\\x{FFEF}])|(?:(?:[a-zA-Z]|\\d|[\\x{00A0}-\\x{D7FF}\\x{F900}-\\x{FDCF}\\x{FDF0}-\\x{FFEF}])(?:[a-zA-Z]|\\d|-|\\.|~|[\\x{00A0}-\\x{D7FF}\\x{F900}-\\x{FDCF}\\x{FDF0}-\\x{FFEF}])*(?:[a-zA-Z]|\\d|[\\x{00A0}-\\x{D7FF}\\x{F900}-\\x{FDCF}\\x{FDF0}-\\x{FFEF}])))\\.)+(?:(?:[a-zA-Z]|[\\x{00A0}-\\x{D7FF}\\x{F900}-\\x{FDCF}\\x{FDF0}-\\x{FFEF}])|(?:(?:[a-zA-Z]|[\\x{00A0}-\\x{D7FF}\\x{F900}-\\x{FDCF}\\x{FDF0}-\\x{FFEF}])(?:[a-zA-Z]|\\d|-|\\.|~|[\\x{00A0}-\\x{D7FF}\\x{F900}-\\x{FDCF}\\x{FDF0}-\\x{FFEF}])*(?:[a-zA-Z]|[\\x{00A0}-\\x{D7FF}\\x{F900}-\\x{FDCF}\\x{FDF0}-\\x{FFEF}])))\\.?$")
 )
 
-func compileBuiltin(name, param string, hasParam bool, token string, nullable bool) (checkFn, error) {
+func compileBuiltin(name, param string, hasParam bool, token string, nullable bool) (check, error) {
 	switch name {
 	case "required":
 		if hasParam {
-			return nil, fmt.Errorf("required does not accept parameters")
+			return check{}, fmt.Errorf("required does not accept parameters")
 		}
+		// "0" is not empty, though it becomes the number 0
 		if nullable {
-			return requiredNullableCheck, nil
+			return check{sent: requiredNullableCheck, literal: true}, nil
 		}
-		return requiredCheck, nil
+		return check{sent: requiredCheck, literal: true}, nil
 	case "omitempty":
 		if hasParam {
-			return nil, fmt.Errorf("omitempty does not accept parameters")
+			return check{}, fmt.Errorf("omitempty does not accept parameters")
 		}
 		if nullable {
-			return omitEmptyNullableCheck, nil
+			return check{sent: omitEmptyNullableCheck, literal: true, omits: true}, nil
 		}
-		return omitEmptyCheck, nil
+		return check{sent: omitEmptyCheck, stored: omitEmptyCheck, omits: true}, nil
 	case "omitzero":
 		// validator's omitzero tests the zero value even for interface-wrapped
 		// elements, so it never takes the nullable variant.
 		if hasParam {
-			return nil, fmt.Errorf("omitzero does not accept parameters")
+			return check{}, fmt.Errorf("omitzero does not accept parameters")
 		}
-		return omitEmptyCheck, nil
+		return check{sent: omitEmptyCheck, stored: omitEmptyCheck, omits: true}, nil
 	case "notrim":
 		// Only tells the payload pipeline not to trim the field.
 		if hasParam {
-			return nil, fmt.Errorf("notrim does not accept parameters")
+			return check{}, fmt.Errorf("notrim does not accept parameters")
 		}
-		return func(*validator.Validate, any) checkResult { return checkPass }, nil
+		return check{}, nil
 	case "omitnil":
 		if hasParam {
-			return nil, fmt.Errorf("omitnil does not accept parameters")
+			return check{}, fmt.Errorf("omitnil does not accept parameters")
 		}
-		return omitNilCheck, nil
+		return check{sent: omitNilCheck, literal: true}, nil
 	case "email":
 		return stringCheck(validEmail, hasParam, name)
 	case "url":
@@ -75,44 +78,68 @@ func compileBuiltin(name, param string, hasParam bool, token string, nullable bo
 		return stringCheck(validHostnamePort, hasParam, name)
 	case "max", "min":
 		if !hasParam || param == "" {
-			return nil, fmt.Errorf("%s requires a parameter", name)
+			return check{}, fmt.Errorf("%s requires a parameter", name)
 		}
 		limit, err := parseLimit(param)
 		if err != nil {
-			return nil, fmt.Errorf("invalid %s parameter %q", name, param)
+			return check{}, fmt.Errorf("invalid %s parameter %q", name, param)
 		}
-		minimum := name == "min"
-		return func(_ *validator.Validate, value any) checkResult { return compareLimit(value, limit, minimum) }, nil
+		compare := compareCheck(limit, comparisons[name])
+		return check{sent: compare, stored: compare}, nil
+	case "gte", "gt", "lte", "lt", "len":
+		// validator compares a sent value of unknown type, and times. It also
+		// rejects everything if the parameter is missing or not a number.
+		limit, err := parseLimit(param)
+		if err != nil {
+			return check{sent: fallbackCheck(token)}, nil
+		}
+		return check{sent: fallbackCheck(token), stored: compareCheck(limit, comparisons[name])}, nil
+	case "eq", "ne":
+		if !hasParam {
+			return check{sent: fallbackCheck(token)}, nil
+		}
+		expected := parseLiteral(param)
+		return check{sent: fallbackCheck(token), stored: func(_ *validator.Validate, value any) checkResult {
+			result := expected.equals(value)
+			if result == checkUnsupported && expected.isNumber {
+				result = compareLimit(value, expected.number, comparison{equal: true}) // the size of a collection
+			}
+			switch {
+			case name == "ne" && result == checkPass:
+				return checkFail
+			case name == "ne" && result == checkFail:
+				return checkPass
+			}
+			return result
+		}}, nil
 	case "oneof":
 		if !hasParam || strings.TrimSpace(param) == "" {
-			return nil, fmt.Errorf("oneof requires at least one value")
+			return check{}, fmt.Errorf("oneof requires at least one value")
 		}
 		values, err := parseOneOf(param)
 		if err != nil {
-			return nil, err
+			return check{}, err
 		}
-		return func(_ *validator.Validate, value any) checkResult {
-			actual, ok := oneOfValue(value)
-			if !ok {
-				return checkUnsupported
-			}
+		oneOf := func(_ *validator.Validate, value any) checkResult {
+			result := checkUnsupported
 			for _, expected := range values {
-				if actual == expected {
-					return checkPass
+				if result = expected.equals(value); result != checkFail {
+					break
 				}
 			}
-			return checkFail
-		}, nil
+			return result
+		}
+		return check{sent: oneOf, stored: oneOf}, nil
 	default:
-		return fallbackCheck(token), nil
+		return check{sent: fallbackCheck(token)}, nil
 	}
 }
 
-func stringCheck(validate func(string) bool, hasParam bool, name string) (checkFn, error) {
+func stringCheck(validate func(string) bool, hasParam bool, name string) (check, error) {
 	if hasParam {
-		return nil, fmt.Errorf("%s does not accept parameters", name)
+		return check{}, fmt.Errorf("%s does not accept parameters", name)
 	}
-	return func(_ *validator.Validate, value any) checkResult {
+	return check{sent: func(_ *validator.Validate, value any) checkResult {
 		text, ok := value.(string)
 		if !ok {
 			return checkUnsupported
@@ -121,7 +148,7 @@ func stringCheck(validate func(string) bool, hasParam bool, name string) (checkF
 			return checkPass
 		}
 		return checkFail
-	}, nil
+	}}, nil
 }
 
 func requiredCheck(_ *validator.Validate, value any) checkResult {
@@ -201,6 +228,10 @@ func requiredCheck(_ *validator.Validate, value any) checkResult {
 		if value == nil {
 			return checkFail
 		}
+	case decimal.Decimal:
+		if value.IsZero() {
+			return checkFail
+		}
 	default:
 		return checkUnsupported
 	}
@@ -269,19 +300,26 @@ func omitEmptyCheck(validate *validator.Validate, value any) checkResult {
 	}
 }
 
-// limitParam holds the min/max parameter parsed once per rule. Each numeric
-// path keeps its own parse result so the per-kind semantics (base-0 integer
-// literals, sign and overflow handling) stay exactly as validator's.
+func defaultCheck(validate *validator.Validate, value any) checkResult {
+	if requiredCheck(validate, value) == checkFail {
+		return checkPass
+	}
+	return checkFail
+}
+
+// limitParam holds the parameter of a comparison parsed once per rule, in the
+// form each kind of number is compared in.
 type limitParam struct {
 	signed     int64
 	signedOK   bool
 	unsigned   uint64
 	unsignedOK bool
 	float      float64
+	decimal    decimal.Decimal
 }
 
-// parseLimit parses a min/max parameter once. Integer literals use base 0 as
-// validator does (so 0x10 and 010 are accepted); the float form is derived
+// parseLimit parses the parameter of a comparison. Integer literals use base 0
+// as validator does (so 0x10 and 010 are accepted); the float form is derived
 // from the integer parse when the literal is not a valid float.
 func parseLimit(param string) (limitParam, error) {
 	var limit limitParam
@@ -301,73 +339,138 @@ func parseLimit(param string) (limitParam, error) {
 	default:
 		return limitParam{}, fmt.Errorf("not a finite number")
 	}
+	if limit.decimal, err = decimal.NewFromString(param); err != nil {
+		limit.decimal = decimal.NewFromFloat(limit.float)
+	}
 	return limit, nil
 }
 
-func compareLimit(value any, param limitParam, minimum bool) checkResult {
+// comparison tells on which sides of the limit a value is accepted.
+type comparison struct{ below, equal, above bool }
+
+var comparisons = map[string]comparison{
+	"min": {equal: true, above: true},
+	"gte": {equal: true, above: true},
+	"gt":  {above: true},
+	"max": {below: true, equal: true},
+	"lte": {below: true, equal: true},
+	"lt":  {below: true},
+	"len": {equal: true},
+}
+
+func compareCheck(limit limitParam, accepted comparison) checkFn {
+	return func(_ *validator.Validate, value any) checkResult { return compareLimit(value, limit, accepted) }
+}
+
+// compareLimit compares a number, or the size of a string or collection.
+func compareLimit(value any, limit limitParam, accepted comparison) checkResult {
 	switch value := value.(type) {
 	case string:
-		return compareSigned(int64(utf8.RuneCountInString(value)), param, minimum)
+		return compareSize(utf8.RuneCountInString(value), limit, accepted)
 	case []any:
-		return compareSigned(int64(len(value)), param, minimum)
+		return compareSize(len(value), limit, accepted)
 	case []string:
-		return compareSigned(int64(len(value)), param, minimum)
+		return compareSize(len(value), limit, accepted)
 	case map[string]any:
-		return compareSigned(int64(len(value)), param, minimum)
+		return compareSize(len(value), limit, accepted)
+	case structcodec.Length:
+		return compareSize(int(value), limit, accepted)
 	case int:
-		return compareSigned(int64(value), param, minimum)
+		return compareSigned(int64(value), limit, accepted)
 	case int8:
-		return compareSigned(int64(value), param, minimum)
+		return compareSigned(int64(value), limit, accepted)
 	case int16:
-		return compareSigned(int64(value), param, minimum)
+		return compareSigned(int64(value), limit, accepted)
 	case int32:
-		return compareSigned(int64(value), param, minimum)
+		return compareSigned(int64(value), limit, accepted)
 	case int64:
-		return compareSigned(value, param, minimum)
+		return compareSigned(value, limit, accepted)
 	case uint:
-		return compareUnsigned(uint64(value), param, minimum)
+		return compareUnsigned(uint64(value), limit, accepted)
 	case uint8:
-		return compareUnsigned(uint64(value), param, minimum)
+		return compareUnsigned(uint64(value), limit, accepted)
 	case uint16:
-		return compareUnsigned(uint64(value), param, minimum)
+		return compareUnsigned(uint64(value), limit, accepted)
 	case uint32:
-		return compareUnsigned(uint64(value), param, minimum)
+		return compareUnsigned(uint64(value), limit, accepted)
 	case uint64:
-		return compareUnsigned(value, param, minimum)
+		return compareUnsigned(value, limit, accepted)
 	case uintptr:
-		return compareUnsigned(uint64(value), param, minimum)
+		return compareUnsigned(uint64(value), limit, accepted)
 	case float32:
-		return compareFloat(float64(value), param, minimum)
+		return compareOrdered(float64(value), limit.float, accepted)
 	case float64:
-		return compareFloat(value, param, minimum)
+		return compareOrdered(value, limit.float, accepted)
+	case decimal.Decimal:
+		return compareOrdered(int64(value.Cmp(limit.decimal)), 0, accepted)
 	default:
 		return checkUnsupported
 	}
 }
 
-func compareSigned(actual int64, param limitParam, minimum bool) checkResult {
-	if !param.signedOK {
+func compareSize(size int, limit limitParam, accepted comparison) checkResult {
+	if !limit.signedOK {
 		return checkFail
 	}
-	return compareOrdered(actual, param.signed, minimum)
+	return compareOrdered(int64(size), limit.signed, accepted)
 }
 
-func compareUnsigned(actual uint64, param limitParam, minimum bool) checkResult {
-	if !param.unsignedOK {
-		return checkFail
+func compareSigned(actual int64, limit limitParam, accepted comparison) checkResult {
+	if !limit.signedOK {
+		return compareOrdered(float64(actual), limit.float, accepted)
 	}
-	return compareOrdered(actual, param.unsigned, minimum)
+	return compareOrdered(actual, limit.signed, accepted)
 }
 
-func compareFloat(actual float64, param limitParam, minimum bool) checkResult {
-	return compareOrdered(actual, param.float, minimum)
+func compareUnsigned(actual uint64, limit limitParam, accepted comparison) checkResult {
+	if !limit.unsignedOK {
+		return compareOrdered(float64(actual), limit.float, accepted)
+	}
+	return compareOrdered(actual, limit.unsigned, accepted)
 }
 
-func compareOrdered[T int64 | uint64 | float64](actual, limit T, minimum bool) checkResult {
-	if (minimum && actual >= limit) || (!minimum && actual <= limit) {
+func compareOrdered[T int64 | uint64 | float64](actual, limit T, accepted comparison) checkResult {
+	if accepted.below && actual < limit || accepted.equal && actual == limit || accepted.above && actual > limit {
 		return checkPass
 	}
 	return checkFail
+}
+
+// literal is a value given in a rule, to be compared with values of any type.
+type literal struct {
+	text     string
+	number   limitParam
+	isNumber bool
+}
+
+func parseLiteral(text string) literal {
+	number, err := parseLimit(text)
+	return literal{text: text, number: number, isNumber: err == nil}
+}
+
+func (expected literal) equals(value any) checkResult {
+	switch value := value.(type) {
+	case string:
+		if value == expected.text {
+			return checkPass
+		}
+		return checkFail
+	case bool:
+		flag, err := strconv.ParseBool(expected.text)
+		switch {
+		case err != nil:
+			return checkUnsupported
+		case flag == value:
+			return checkPass
+		}
+		return checkFail
+	case nil, []any, []string, map[string]any, structcodec.Length:
+		return checkUnsupported
+	}
+	if !expected.isNumber {
+		return checkFail
+	}
+	return compareLimit(value, expected.number, comparison{equal: true})
 }
 
 // validEmail mirrors validator's isEmail: net/mail must parse the address and
@@ -435,8 +538,8 @@ func validHostnamePort(value string) bool {
 	return host == "" || hostnameRegex.MatchString(host)
 }
 
-func parseOneOf(param string) ([]string, error) {
-	values := make([]string, 0, 4)
+func parseOneOf(param string) ([]literal, error) {
+	values := make([]literal, 0, 4)
 	for len(param) > 0 {
 		param = strings.TrimLeft(param, " ")
 		if param == "" {
@@ -447,7 +550,7 @@ func parseOneOf(param string) ([]string, error) {
 			if end < 0 {
 				end = len(param)
 			}
-			values = append(values, param[:end])
+			values = append(values, parseLiteral(param[:end]))
 			param = param[end:]
 			continue
 		}
@@ -456,7 +559,7 @@ func parseOneOf(param string) ([]string, error) {
 		if end < 0 {
 			return nil, fmt.Errorf("unclosed oneof parameter")
 		}
-		values = append(values, param[:end])
+		values = append(values, parseLiteral(param[:end]))
 		param = param[end+1:]
 		if param != "" && param[0] != ' ' {
 			return nil, fmt.Errorf("malformed oneof parameter")
@@ -466,33 +569,4 @@ func parseOneOf(param string) ([]string, error) {
 		return nil, fmt.Errorf("oneof requires at least one value")
 	}
 	return values, nil
-}
-
-func oneOfValue(value any) (string, bool) {
-	switch value := value.(type) {
-	case string:
-		return value, true
-	case int:
-		return strconv.FormatInt(int64(value), 10), true
-	case int8:
-		return strconv.FormatInt(int64(value), 10), true
-	case int16:
-		return strconv.FormatInt(int64(value), 10), true
-	case int32:
-		return strconv.FormatInt(int64(value), 10), true
-	case int64:
-		return strconv.FormatInt(value, 10), true
-	case uint:
-		return strconv.FormatUint(uint64(value), 10), true
-	case uint8:
-		return strconv.FormatUint(uint64(value), 10), true
-	case uint16:
-		return strconv.FormatUint(uint64(value), 10), true
-	case uint32:
-		return strconv.FormatUint(uint64(value), 10), true
-	case uint64:
-		return strconv.FormatUint(value, 10), true
-	default:
-		return "", false
-	}
 }

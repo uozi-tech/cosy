@@ -29,6 +29,8 @@ type job struct {
 	source Source
 	file   string
 	parts  []part
+	// splits counts the times a part was halved because of a 400.
+	splits int
 }
 
 type outcome int
@@ -50,7 +52,13 @@ type result struct {
 	retryAfter time.Duration
 }
 
-const maxRetryAfter = 5 * time.Minute
+const (
+	maxRetryAfter = 5 * time.Minute
+	// maxInvalidSplits bounds the requests spent on finding the bad lines of a
+	// batch: each takes about ten splits. A batch refused for what all its
+	// lines share would otherwise be sent line by line.
+	maxInvalidSplits = 40
+)
 
 func encodeBatch(storeID string, src Source, lines []Line) (body []byte, raw int, err error) {
 	data, err := json.Marshal(Batch{LogStoreID: storeID, Source: src, Lines: lines})
@@ -75,21 +83,47 @@ func splitPart(p part) (part, part) {
 
 func (s *Stream) run() {
 	defer close(s.workerDone)
+	for panics := 0; !s.work(); panics++ {
+		// A fault that comes straight back must not spin.
+		if !s.sleep(s.backoff(panics)) {
+			return
+		}
+	}
+}
+
+// work sends until the stream ends. It returns false after a panic, which
+// costs the job it happened on: sent again, it might panic forever.
+func (s *Stream) work() (done bool) {
+	var j *job
 	defer func() {
 		if r := recover(); r != nil {
-			s.diag.always("sender stopped after a panic: %v", r)
+			s.diag.always("sender panicked and starts again: %v", r)
+			s.abandon(j)
 		}
 	}()
 	for {
-		j := s.next()
-		if j == nil {
-			return
+		j = nil
+		if j = s.next(); j == nil {
+			return true
 		}
 		if !s.deliver(j) {
 			s.mu.Lock()
 			s.leftover = j
 			s.mu.Unlock()
-			return
+			return true
+		}
+	}
+}
+
+// abandon gives up what is left of j. A spool file is kept for inspection.
+func (s *Stream) abandon(j *job) {
+	switch {
+	case j == nil:
+	case j.file != "":
+		s.spool.quarantine(spoolFile{name: j.file}, errors.New("the sender panicked on it"))
+	default:
+		for _, p := range j.parts {
+			s.noteDropped(&s.dropInvalid, int64(len(p.lines)))
 		}
 	}
 }
@@ -198,6 +232,13 @@ func (s *Stream) deliver(j *job) bool {
 			attempt = 0
 			s.queueNotice()
 		case outcomeInvalid:
+			// One bad line is enough for the receiver to refuse a batch.
+			if len(p.lines) > 1 && j.splits < maxInvalidSplits {
+				j.splits++
+				a, b := splitPart(*p)
+				j.parts = append([]part{a, b}, j.parts[1:]...)
+				continue
+			}
 			s.diag.limited("invalid", "dropped a batch of %d lines the intake refused (%d %s): %s", len(p.lines), r.status, r.code, r.message)
 			s.noteDropped(&s.dropInvalid, int64(len(p.lines)))
 			j.parts = j.parts[1:]
@@ -368,11 +409,27 @@ func (s *Stream) spiller() {
 	if s.spool == nil {
 		return
 	}
+	for !s.spill() {
+		// The batch it panicked on is gone; go on with the others.
+		notify(s.spillWake)
+	}
+}
+
+// spill moves batches over the memory limit to disk until the stream stops. It
+// returns false after a panic.
+func (s *Stream) spill() (done bool) {
+	var b memBatch
+	defer func() {
+		if r := recover(); r != nil {
+			s.diag.always("spooling panicked and starts again, dropped %d lines: %v", len(b.lines), r)
+			s.noteDropped(&s.dropSpool, int64(len(b.lines)))
+		}
+	}()
 	for {
 		select {
 		case <-s.spillWake:
 		case <-s.stopCtx.Done():
-			return
+			return true
 		}
 		for {
 			s.mu.Lock()
@@ -380,7 +437,7 @@ func (s *Stream) spiller() {
 				s.mu.Unlock()
 				break
 			}
-			b := s.popLocked()
+			b = s.popLocked()
 			s.mu.Unlock()
 			evicted, err := s.spool.write(s.cfg.LogStoreID, s.source, b.lines, nil)
 			s.noteDropped(&s.dropSpool, evicted)
@@ -388,6 +445,7 @@ func (s *Stream) spiller() {
 				s.diag.limited("spill", "could not spool %d lines, dropped: %v", len(b.lines), err)
 				s.noteDropped(&s.dropSpool, int64(len(b.lines)))
 			}
+			b = memBatch{}
 		}
 	}
 }

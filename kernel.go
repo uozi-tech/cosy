@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"net"
+	"os"
 	"os/signal"
 	"sync/atomic"
 	"syscall"
@@ -23,6 +24,8 @@ import (
 )
 
 var (
+	// TCPAddr is the address the server listens on. It is nil when SetListener
+	// was given something other than a TCP listener, e.g. a unix socket.
 	TCPAddr      *net.TCPAddr
 	listener     net.Listener
 	tlsCertCache atomic.Value // Stores tls.Certificate
@@ -49,8 +52,17 @@ func SetListener(l net.Listener) {
 	listener = l
 }
 
-// Boot the server
+// Boot the server. It returns after a graceful shutdown. When the server cannot
+// start, fails later or does not shut down in time, it exits with status 1.
 func Boot(confPath string) {
+	if err := boot(confPath); err != nil {
+		os.Exit(1)
+	}
+}
+
+// boot returns errors instead of exiting on them, because that would skip the
+// deferred functions and with them the logs that have not been sent yet.
+func boot(confPath string) (err error) {
 	// Create a context that listens for the interrupt signal from the OS.
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
@@ -64,6 +76,11 @@ func Boot(confPath string) {
 	// Initialize logger package
 	logger.Init(settings.ServerSettings.RunMode)
 	defer logger.Sync()
+	defer func() {
+		if err != nil {
+			logger.Error(err)
+		}
+	}()
 
 	// Initialize audit SLS producer when SLS is configured.
 	if settings.SLSSettings.Enable() {
@@ -87,7 +104,9 @@ func Boot(confPath string) {
 	defer cron.Stop()
 
 	// Gin router initialization
-	router.Init()
+	if err := router.Init(); err != nil {
+		return err
+	}
 
 	// Kernel boot
 	kernel.Boot(ctx)
@@ -96,10 +115,9 @@ func Boot(confPath string) {
 
 	// If the listener is nil, create a new listener, otherwise use the preset listener.
 	if listener == nil {
-		var err error
 		listener, err = net.Listen("tcp", addr)
 		if err != nil {
-			logger.Fatalf("listen: %s\n", err)
+			return fmt.Errorf("listen: %w", err)
 		}
 	}
 
@@ -107,7 +125,7 @@ func Boot(confPath string) {
 	var tlsConfig *tls.Config
 	if settings.ServerSettings.EnableHTTPS {
 		if err := loadAndCacheCertificate(settings.ServerSettings.SSLCert, settings.ServerSettings.SSLKey); err != nil {
-			logger.Fatalf("Failed to load initial SSL certificate: %s\n", err)
+			return fmt.Errorf("failed to load initial SSL certificate: %w", err)
 		}
 
 		// Create TLS config with GetCertificate function for certificate hot-reloading
@@ -126,37 +144,29 @@ func Boot(confPath string) {
 	// Create and initialize server factory with protocol support
 	serverFactory := kernel.NewServerFactory(router.GetEngine(), tlsConfig)
 	if err := serverFactory.Initialize(); err != nil {
-		logger.Fatalf("Failed to initialize server factory: %v", err)
+		return fmt.Errorf("failed to initialize server factory: %w", err)
 	}
 
-	TCPAddr = listener.Addr().(*net.TCPAddr)
+	TCPAddr, _ = listener.Addr().(*net.TCPAddr)
 
-	// Start all protocol servers in a goroutine with proper error handling
-	serverStarted := make(chan error, 1)
-	go func() {
-		if err := serverFactory.Start(ctx, listener); err != nil {
-			serverStarted <- err
-			return
+	if err := serverFactory.Start(ctx, listener); err != nil {
+		if ctx.Err() != nil {
+			// If we receive shutdown signal before server starts, just exit
+			logger.Info("Received shutdown signal before server started")
+			return nil
 		}
-		serverStarted <- nil
-	}()
+		return err
+	}
 
-	// Wait for server to start or fail
+	// Listen for the interrupt signal, or for a server that stops without one.
+	var serverErr error
 	select {
-	case err := <-serverStarted:
-		if err != nil {
-			logger.Fatalf("Failed to start servers: %v", err)
-		}
 	case <-ctx.Done():
-		// If we receive shutdown signal before server starts, just exit
-		logger.Info("Received shutdown signal before server started")
-		return
+	case serverErr = <-serverFactory.Failed():
 	}
-
-	// Listen for the interrupt signal.
-	<-ctx.Done()
 
 	// Restore default behavior on the interrupt signal and notify user of shutdown.
+	stop()
 	logger.Info("shutting down gracefully, press Ctrl+C again to force")
 
 	// ctx is already cancelled by the signal, so the drain budget hangs off a
@@ -164,10 +174,14 @@ func Boot(confPath string) {
 	shutdownCtx, cancel := context.WithTimeout(context.Background(), settings.ServerSettings.ShutdownTimeout())
 	defer cancel()
 	if err := serverFactory.Shutdown(shutdownCtx); err != nil {
-		logger.Fatal("Server forced to shutdown: ", err)
+		return errors.Join(serverErr, fmt.Errorf("server forced to shutdown: %w", err))
+	}
+	if serverErr != nil {
+		return serverErr
 	}
 
 	logger.Info("Server exited")
+	return nil
 }
 
 // RegisterInitFunc Register init functions, this function should be called before kernel boot.

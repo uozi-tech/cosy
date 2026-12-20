@@ -38,6 +38,29 @@ func AuditMiddleware(logMapHandler func(*gin.Context, map[string]string)) gin.Ha
 **参数：**
 - `logMapHandler`: 可选的自定义日志处理器函数
 
+### SkipAuditMiddleware / SkipAuditBodyMiddleware
+```go
+func SkipAuditMiddleware() gin.HandlerFunc
+func SkipAuditBodyMiddleware() gin.HandlerFunc
+```
+
+让一个路由不审计，或只是不记录请求体和响应体（后者自 v1.38.0 起可用）。
+
+### SetAuditMaskRules / DefaultAuditMaskRules
+```go
+type AuditMaskRules struct {
+    Headers   []string // 总是遮盖的请求头和响应头
+    Contains  []string // 名称包含其中之一的请求头、响应头、查询参数、表单字段和 JSON 字段
+    Exclude   []string // 不按 Contains 遮盖的完整名称
+    BodyTypes []string // 除 JSON 和表单外，还要记录的请求体、响应体类型，可以用 text/* 的形式
+}
+
+func DefaultAuditMaskRules() AuditMaskRules
+func SetAuditMaskRules(rules AuditMaskRules)
+```
+
+扩展或替换审计记录的脱敏规则，自 v1.38.0 起可用，见 [脱敏](./middleware#脱敏)。
+
 ### NewSessionLogger
 ```go
 func NewSessionLogger(c *gin.Context) *SessionLogger
@@ -53,15 +76,13 @@ func NewSessionLogger(c *gin.Context) *SessionLogger
 
 ## SLS 集成
 
-### InitSLS
+### InitAuditSLSProducer / GetAuditProducer
 ```go
-func InitSLS(ctx context.Context)
+func InitAuditSLSProducer(ctx context.Context) error
+func GetAuditProducer() *sls.Producer
 ```
 
-初始化 SLS (Simple Log Service) 集成。
-
-**参数：**
-- `ctx`: 上下文，用于控制生产者生命周期
+初始化、获取审计日志的 SLS 发送端。自 v1.38.0 起由 `Sync` 关闭，`ctx` 取消时不再关闭；`Sync` 之后 `GetAuditProducer` 返回 `nil`。
 
 ### HasSLSSupport / HasRemoteRuntimeLogs
 ```go
@@ -136,7 +157,7 @@ var DefaultGormLogger *GormLogger
 func Sync()
 ```
 
-同步并刷新所有缓冲的日志条目。在程序退出前调用可确保所有日志被写入。
+刷新所有缓冲的日志，在期限内发完 SLS 和[日志直写](./log-intake)中剩余的日志并关闭它们。在服务器停止之后、程序退出之前调用一次。期限由 `[sls]` 和 `[log_intake]` 的 `FlushTimeoutSeconds` 决定，默认都是 5 秒，两边同时进行；在此之前还会等待未完成的审计记录，最多为期限的一半。
 
 ## Debug
 ```go

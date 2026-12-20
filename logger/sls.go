@@ -3,6 +3,7 @@ package logger
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"sort"
 	"sync"
@@ -12,14 +13,13 @@ import (
 	"github.com/gin-gonic/gin"
 	"github.com/uozi-tech/cosy/settings"
 	"github.com/uozi-tech/cosy/sls"
-	"go.uber.org/zap"
 	"go.uber.org/zap/zapcore"
 )
 
 const Topic = "audit"
 
 // Audit producer instance for API audit logging
-var auditProducer *sls.Producer
+var auditProducer atomic.Pointer[sls.Producer]
 
 var (
 	defaultSLSWriterMu sync.Mutex
@@ -77,6 +77,11 @@ func (w *SLSWriter) Write(p []byte) (n int, err error) {
 		settings.SLSSettings.GetSource(),
 		l,
 	)
+	if errors.Is(err, sls.ErrQueueFull) || errors.Is(err, sls.ErrProducerClosed) {
+		// zap would print a line for each. The producer reports a full queue
+		// itself, and after Sync the console still has the entry.
+		return len(p), nil
+	}
 
 	return len(p), err
 }
@@ -160,8 +165,20 @@ func (w *SLSWriter) InitProducer() error {
 	if err != nil {
 		return err
 	}
+	closeSLSProducer(w.producer)
 	w.producer = p
 	return nil
+}
+
+// closeSLSProducer sends what p holds, within the flush budget. The producer
+// reports what it had to drop through slsLogFunc.
+func closeSLSProducer(p *sls.Producer) {
+	if p == nil {
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), settings.SLSSettings.FlushTimeout())
+	defer cancel()
+	_ = p.Close(ctx)
 }
 
 func replaceDefaultSLSWriter(writer *SLSWriter) {
@@ -170,8 +187,8 @@ func replaceDefaultSLSWriter(writer *SLSWriter) {
 	defaultSLSWriter = writer
 	slsSupportActive.Store(writer != nil && writer.producer != nil)
 	defaultSLSWriterMu.Unlock()
-	if previous != nil && previous.producer != nil {
-		previous.producer.SafeClose()
+	if previous != nil {
+		closeSLSProducer(previous.producer)
 	}
 }
 
@@ -179,40 +196,33 @@ func closeDefaultSLSWriter() {
 	replaceDefaultSLSWriter(nil)
 }
 
-// InitAuditSLSProducer initializes the audit SLS producer for API audit logging
-func InitAuditSLSProducer(ctx context.Context) error {
+// InitAuditSLSProducer initializes the audit SLS producer for API audit
+// logging. Sync closes it. The end of ctx does not: that is the moment the
+// server starts to drain, and the requests it still serves are audited too.
+func InitAuditSLSProducer(_ context.Context) error {
 	p, err := newSLSProducerFunc(Topic)
 	if err != nil {
 		return err
 	}
-	auditProducer = p
-
-	go func() {
-		<-ctx.Done()
-		if auditProducer != nil {
-			auditProducer.SafeClose()
-		}
-	}()
+	closeSLSProducer(auditProducer.Swap(p))
 	return nil
 }
 
-// GetAuditProducer returns the audit producer instance
+// GetAuditProducer returns the audit producer instance, nil after Sync.
 func GetAuditProducer() *sls.Producer {
-	return auditProducer
+	return auditProducer.Load()
 }
 
+// slsLogFunc reports the producers' own problems on the console and in the log
+// files only: in the run log they would go to SLS, through the producer that
+// has the problem.
 func slsLogFunc() sls.LogFunc {
 	return func(level, msg string, keyvals ...any) {
-		l := GetLogger()
-		if l == nil {
-			return
-		}
-		s := l.WithOptions(zap.AddCallerSkip(2))
 		switch level {
 		case "warn", "warning":
-			s.Warnw(msg, keyvals...)
+			localLogger.Load().Warnw(msg, keyvals...)
 		case "error":
-			s.Errorw(msg, keyvals...)
+			localLogger.Load().Errorw(msg, keyvals...)
 		}
 	}
 }

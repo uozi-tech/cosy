@@ -10,7 +10,6 @@ import (
 	"uuid"
 
 	"github.com/gin-gonic/gin"
-	"github.com/uozi-tech/cosy/settings"
 	"go.uber.org/zap"
 	"go.uber.org/zap/zapcore"
 )
@@ -277,13 +276,11 @@ func LogPanicWithContext(ctx context.Context, recovered any) {
 	logData, marshalErr := json.Marshal(logEntry)
 
 	// Send directly to SLS DefaultStore to avoid console duplication
-	if settings.SLSSettings.Enable() {
-		slsWriter := NewSLSWriter(settings.SLSSettings.DefaultLogStoreName)
-		if err := slsWriter.InitProducer(); err == nil {
-			if marshalErr == nil {
-				slsWriter.Write(logData)
-			}
-		}
+	defaultSLSWriterMu.Lock()
+	slsWriter := defaultSLSWriter
+	defaultSLSWriterMu.Unlock()
+	if marshalErr == nil && slsWriter != nil {
+		_, _ = slsWriter.Write(logData)
 	}
 
 	// The runtime destinations get the same entry, bypassing the console

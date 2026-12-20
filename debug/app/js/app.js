@@ -247,7 +247,7 @@
           '<div class="log-header">' +
           '<span class="log-index">#' + (idx + 1) + '</span>' +
           '<span>' + esc(logTime) + '</span>' +
-          '<span class="log-level level-' + level.toLowerCase() + '">' + level + '</span>' +
+          '<span class="log-level level-' + esc(level.toLowerCase()) + '">' + esc(level) + '</span>' +
           '<span class="log-caller">' + esc(log.caller || 'Unknown') + '</span>' +
           '</div>' +
           '<div class="ps-2"><code class="log-code">' + esc(log.message || '') + '</code></div>' +
@@ -336,9 +336,9 @@
       h += '<table class="table table-sm table-bordered mb-3"><tbody>';
       h += '<tr><th style="width:100px">请求ID</th><td>' + esc(r.request_id) + '</td><th style="width:100px">状态</th><td><span class="badge ' + Fmt.statusBadge(statusCode) + '">' + esc(statusCode) + '</span></td></tr>';
       if (r.correlation_id) h += '<tr><th>关联日志ID</th><td colspan="3" class="font-mono small">' + esc(r.correlation_id) + '</td></tr>';
-      h += '<tr><th>方法</th><td><span class="badge bg-' + Fmt.methodBadge(r.req_method) + ' font-mono">' + Fmt.method(r.req_method) + '</span></td><th>URL</th><td class="font-mono small">' + esc(r.req_url) + '</td></tr>';
+      h += '<tr><th>方法</th><td><span class="badge bg-' + Fmt.methodBadge(r.req_method) + ' font-mono">' + esc(Fmt.method(r.req_method)) + '</span></td><th>URL</th><td class="font-mono small">' + esc(r.req_url) + '</td></tr>';
       h += '<tr><th>客户端IP</th><td class="font-mono">' + esc(r.ip) + '</td><th>User Agent</th><td class="small">' + esc(r.user_agent || 'N/A') + '</td></tr>';
-      h += '<tr><th>延迟</th><td>' + Fmt.latency(r.latency) + '</td><th>开始时间</th><td>' + Fmt.dateTime(r.start_time) + '</td></tr>';
+      h += '<tr><th>延迟</th><td>' + esc(Fmt.latency(r.latency)) + '</td><th>开始时间</th><td>' + Fmt.dateTime(r.start_time) + '</td></tr>';
       if (r.end_time) h += '<tr><th>结束时间</th><td colspan="3">' + Fmt.dateTime(r.end_time) + '</td></tr>';
       h += '</tbody></table>';
 
@@ -618,10 +618,10 @@
           rh += '<li class="list-group-item"><div class="d-flex justify-content-between align-items-start">' +
             '<div class="flex-grow-1 min-width-0">' +
             '<div class="d-flex align-items-center gap-2 mb-1">' +
-            '<span class="badge ' + Fmt.statusBadge(r.resp_status_code) + '">' + (r.resp_status_code || r.status) + '</span>' +
+            '<span class="badge ' + Fmt.statusBadge(r.resp_status_code) + '">' + esc(r.resp_status_code || r.status) + '</span>' +
             '<span class="badge bg-' + Fmt.methodBadge(r.req_method) + '">' + esc(r.req_method) + '</span>' +
             '<span class="small text-truncate" style="max-width:60%">' + esc(r.req_url) + '</span></div>' +
-            '<small class="text-muted">IP: ' + esc(r.ip) + (r.latency ? ' | 延迟: ' + Fmt.latency(r.latency) : '') + ' | 时间: ' + Fmt.time(r.start_time) + '</small>' +
+            '<small class="text-muted">IP: ' + esc(r.ip) + (r.latency ? ' | 延迟: ' + esc(Fmt.latency(r.latency)) : '') + ' | 时间: ' + Fmt.time(r.start_time) + '</small>' +
             '</div><button class="btn btn-sm btn-link dash-request-detail" data-id="' + esc(r.request_id) + '">查看</button></div></li>';
         });
         rh += '</ul>';
@@ -881,11 +881,11 @@
           var checked = s.selected[r.request_id] ? ' checked' : '';
           var sc = parseInt(r.resp_status_code) || r.status;
           h += '<tr><td><input type="checkbox" class="form-check-input r-row-check" data-id="' + esc(r.request_id) + '"' + checked + '></td>' +
-            '<td><span class="badge bg-' + Fmt.methodBadge(r.req_method) + ' font-mono">' + Fmt.method(r.req_method) + '</span></td>' +
+            '<td><span class="badge bg-' + Fmt.methodBadge(r.req_method) + ' font-mono">' + esc(Fmt.method(r.req_method)) + '</span></td>' +
             '<td class="font-mono small text-truncate" style="max-width:300px" title="' + esc(r.req_url) + '">' + esc(r.req_url) + '</td>' +
             '<td><span class="badge ' + Fmt.statusBadge(sc) + '">' + esc(sc) + '</span></td>' +
             '<td class="font-mono small">' + esc(r.ip) + '</td>' +
-            '<td>' + Fmt.latency(r.latency) + '</td><td>' + Fmt.time(r.start_time) + '</td>' +
+            '<td>' + esc(Fmt.latency(r.latency)) + '</td><td>' + Fmt.time(r.start_time) + '</td>' +
             '<td><button class="btn btn-sm btn-link request-view" data-id="' + esc(r.request_id) + '">查看</button></td></tr>';
         });
       }
@@ -967,17 +967,17 @@
     _update: function () {
       var ws = WS.systemStats, d = this.data || {};
       var mem = (ws.system_stats && ws.system_stats.memory_usage) || (d.memory && d.memory.alloc) || 0;
-      var cpu = (ws.system_stats && ws.system_stats.cpu_usage) || 0;
       var activeG = (ws.goroutine_stats && ws.goroutine_stats.active_count) || (d.goroutines && d.goroutines.total) || 0;
       var totalG = (ws.goroutine_stats && ws.goroutine_stats.total_count) || (d.goroutines && d.goroutines.total) || 0;
       var uptime = (ws.system_stats && ws.system_stats.uptime) || (d.startup_time && d.timestamp ? d.timestamp - d.startup_time : 0);
       var totalReq = (ws.request_stats && ws.request_stats.total_requests) || 0;
-      var successRate = (ws.request_stats && ws.request_stats.success_rate) || 0;
+      var completed = (ws.request_stats && ws.request_stats.completed_requests) || 0;
+      var finished = completed + ((ws.request_stats && ws.request_stats.failed_requests) || 0);
+      var successRate = finished ? completed / finished * 100 : 0;
       var memPct = Math.min((mem / (1024 * 1024 * 1024 * 8)) * 100, 100).toFixed(1);
 
       document.getElementById('sys-stats').innerHTML =
         this._statCard('bi-database text-purple', '内存使用', Fmt.bytes(mem), '<div class="progress mt-1" style="height:4px"><div class="progress-bar bg-purple" style="width:' + memPct + '%"></div></div>') +
-        this._statCard('bi-lightning-charge text-warning', 'CPU使用率', cpu.toFixed(2) + '%', '<div class="progress mt-1" style="height:4px"><div class="progress-bar bg-warning" style="width:' + cpu + '%"></div></div>') +
         this._statCard('bi-lightning-charge text-primary', '活跃协程', Fmt.number(activeG), '<small class="text-muted">总计: ' + Fmt.number(totalG) + '</small>') +
         this._statCard('bi-clock text-success', '运行时间', Fmt.duration(uptime * 1000), '<small class="text-muted">启动: ' + Fmt.dateTime(d.startup_time || Date.now()) + '</small>');
 
@@ -997,7 +997,6 @@
         '<div class="card-header">运行时统计</div><div class="card-body p-0">' +
         '<table class="table table-sm mb-0"><thead><tr><th>指标</th><th>当前值</th></tr></thead><tbody>' +
         '<tr><td>内存使用</td><td>' + Fmt.bytes(mem) + '</td></tr>' +
-        '<tr><td>CPU使用率</td><td>' + cpu.toFixed(2) + '%</td></tr>' +
         '<tr><td>活跃协程数</td><td>' + Fmt.number(activeG) + '</td></tr>' +
         '<tr><td>运行时间</td><td>' + Fmt.duration(uptime * 1000) + '</td></tr>' +
         '<tr><td>总请求数</td><td>' + Fmt.number(totalReq) + '</td></tr>' +
@@ -1006,7 +1005,7 @@
         '</tbody></table></div>';
     },
     _statCard: function (icon, label, value, extra) {
-      return '<div class="col-sm-6 col-lg-3"><div class="card stat-card"><div class="card-body">' +
+      return '<div class="col-sm-6 col-lg-4"><div class="card stat-card"><div class="card-body">' +
         '<div class="d-flex align-items-center gap-3"><i class="bi ' + icon + ' stat-icon"></i><div><div class="stat-value">' + esc(value) + '</div><div class="stat-label">' + esc(label) + '</div></div></div>' +
         (extra || '') + '</div></div></div>';
     }

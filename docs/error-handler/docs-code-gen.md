@@ -29,6 +29,13 @@ go run cmd/errdocs/generate.go -project ./project -type js -output ./dist -wrapp
 
 从 `v1.14.2` 开始，您可以在项目中的 `cmd/errdef/generate.go` 中使用 `error.Generate()` 来创建生成器，以实现在本地调用文档和代码生成器。
 
+::: warning 自 `v1.38.0` 起
+- 错误码必须是字面量，或同一个包里的常量（可以定义在其他文件）；引用其他包的错误码会报错。
+- 无法解析的定义会逐条列出，其余定义照常生成，最后以非零状态码退出，方便在 CI 中发现遗漏。
+- 不再读取 `_test.go` 文件。
+- 错误域（scope）的名称不能包含路径分隔符，否则拒绝生成。
+:::
+
 ## 生成的文件示例
 
 ### Markdown 文档

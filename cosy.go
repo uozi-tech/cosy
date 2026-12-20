@@ -2,11 +2,9 @@ package cosy
 
 import (
 	"context"
-	"strings"
 
 	"github.com/elliotchance/orderedmap/v3"
 	"github.com/gin-gonic/gin"
-	"github.com/spf13/cast"
 	"github.com/uozi-tech/cosy/model"
 	"gorm.io/gorm"
 )
@@ -21,6 +19,7 @@ type Ctx[T any] struct {
 	// Pointer-heavy fields
 	*gin.Context
 	Tx          *gorm.DB
+	transaction *gorm.DB // begun by WithTransaction; hooks may replace Tx
 	nextHandler *gin.HandlerFunc
 	listService *ListService[T]
 
@@ -56,9 +55,12 @@ type Ctx[T any] struct {
 
 	// Packed bools at the end to avoid repeated padding
 	useTransaction           bool
+	transactionEnded         bool
 	abort                    bool
 	skipAssociationsOnCreate bool
 	permanentlyDelete        bool
+	allowPermanentDelete     bool
+	allowTrash               bool
 }
 
 func Core[T any](c *gin.Context) *Ctx[T] {
@@ -108,13 +110,15 @@ func (c *Ctx[T]) SetItemKey(key string) *Ctx[T] {
 
 func (c *Ctx[T]) SetValidRules(rules gin.H) *Ctx[T] {
 	for k, rule := range rules {
-		c.rules[k] = rule
-		rule := cast.ToString(rule)
-		if strings.Contains(rule, "db_unique") {
-			c.unique = append(c.unique, k)
-			rules[k] = strings.ReplaceAll(rule, "db_unique", "")
-			rules[k] = strings.TrimRight(rule, ",")
+		if text, ok := rule.(string); ok {
+			text, unique := cutUniqueRule(text)
+			if unique {
+				c.unique = append(c.unique, k)
+			}
+			c.rules[k] = text
+			continue
 		}
+		c.rules[k] = normalizeRule(rule)
 	}
 
 	return c
@@ -226,9 +230,30 @@ func (c *Ctx[T]) WithoutSortOrder() *Ctx[T] {
 	return c
 }
 
-// WithTransaction use transaction for "create" and "update"
+// WithTransaction runs the action in a transaction. It is committed after the
+// executed hooks, and rolled back when a stage aborts or panics.
 func (c *Ctx[T]) WithTransaction() *Ctx[T] {
+	if c.useTransaction {
+		return c
+	}
 	c.useTransaction = true
-	c.Tx = c.Tx.Begin()
+	c.transaction = c.Tx.Begin()
+	c.Tx = c.transaction
+	return c
+}
+
+// AllowPermanentDelete lets the client delete a record for good with
+// ?permanent=true, also one that is in the trash. Without it Destroy and
+// BatchDestroy ignore the parameter. Call it before Destroy, in a hook it is too
+// late.
+func (c *Ctx[T]) AllowPermanentDelete() *Ctx[T] {
+	c.allowPermanentDelete = true
+	return c
+}
+
+// AllowTrash lets the client list the deleted records with ?trash=true. Without
+// it PagingList and List ignore the parameter.
+func (c *Ctx[T]) AllowTrash() *Ctx[T] {
+	c.allowTrash = true
 	return c
 }

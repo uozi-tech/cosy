@@ -54,16 +54,7 @@ func trimRuledFields(data map[string]any, rules map[string]any) {
 			continue
 		}
 		if nestedRules, ok := rule.(map[string]any); ok {
-			switch nested := value.(type) {
-			case map[string]any:
-				trimRuledFields(nested, nestedRules)
-			case []any:
-				for _, item := range nested {
-					if item, ok := item.(map[string]any); ok {
-						trimRuledFields(item, nestedRules)
-					}
-				}
-			}
+			eachObject(value, func(object map[string]any) { trimRuledFields(object, nestedRules) })
 			continue
 		}
 		if hasNoTrim(cast.ToString(rule)) {

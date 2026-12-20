@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/url"
 	"os"
@@ -94,7 +95,7 @@ type Stats struct {
 	Retries     int64
 
 	DroppedOverflow  int64 // memory cap reached without a spool, or the spool fell behind
-	DroppedInvalid   int64 // answered 400 or could not be encoded
+	DroppedInvalid   int64 // answered 400, could not be encoded, or made the sender panic
 	DroppedTooLarge  int64 // a single line over the receiver's size limit
 	DroppedSpoolFull int64 // evicted from, or never written to, a full spool
 	DroppedClosed    int64 // sent after Close, or left at Close without a spool
@@ -289,9 +290,22 @@ func New(cfg Config) (*Stream, error) {
 			s.spool = sp
 		}
 	}
+	if plainHTTP(endpoint) {
+		s.diag.always("URL is plain http: the token and every record travel unencrypted; use https unless you trust the network in between")
+	}
 	go s.run()
 	go s.spiller()
 	return s, nil
+}
+
+// plainHTTP reports whether requests leave this host without TLS.
+func plainHTTP(endpoint string) bool {
+	u, err := url.Parse(endpoint)
+	if err != nil || u.Scheme != "http" || u.Hostname() == "localhost" {
+		return false
+	}
+	ip := net.ParseIP(u.Hostname())
+	return ip == nil || !ip.IsLoopback()
 }
 
 // Instance returns the identifier this stream sends under.

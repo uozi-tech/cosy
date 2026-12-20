@@ -96,15 +96,12 @@ func captureRemotes(t *testing.T) (*remoteCapture, *httptest.Server) {
 
 	settleAudits(t)
 	prevSLS, prevIntake := settings.SLSSettings, *settings.LogIntakeSettings
-	prevAudit := auditProducer
+	prevAudit := auditProducer.Load()
 	prevDiag := logIntakeDiagnostics
 	t.Cleanup(func() {
 		settleAudits(t)
 		Sync()
-		if auditProducer != nil && auditProducer != prevAudit {
-			auditProducer.SafeClose()
-		}
-		auditProducer = prevAudit
+		auditProducer.Store(prevAudit)
 		newSLSProducerFunc, slsSendLog = prevFactory, prevSend
 		settings.SLSSettings = prevSLS
 		*settings.LogIntakeSettings = prevIntake
@@ -134,15 +131,12 @@ func configureRemotes(t *testing.T, srv *httptest.Server, withSLS, withIntake bo
 			FlushTimeoutSeconds: 2,
 		}
 	}
-	// What cosy.Boot does after logger.Init (InitAuditSLSProducer, without
-	// its goroutine that would outlive the test).
+	// What cosy.Boot does.
 	Init(gin.DebugMode)
 	if withSLS {
-		p, err := newSLSProducerFunc(Topic)
-		if err != nil {
+		if err := InitAuditSLSProducer(context.Background()); err != nil {
 			t.Fatal(err)
 		}
-		auditProducer = p
 	}
 }
 
@@ -155,7 +149,7 @@ func emitProbes(t *testing.T) {
 	done := make(chan struct{})
 	router := gin.New()
 	router.Use(AuditMiddleware(func(*gin.Context, map[string]string) {}))
-	router.GET("/probe", func(c *gin.Context) { c.String(http.StatusOK, "probe body") })
+	router.GET("/probe", func(c *gin.Context) { c.JSON(http.StatusOK, "probe body") })
 	settleAudits(t)
 	prevReporter := GetMonitorReporter()
 	SetMonitorReporter(func(string, map[string]string) { close(done) })
@@ -286,7 +280,7 @@ func TestOnlyIntakeConfiguredSendsOnlyToIntake(t *testing.T) {
 		}
 	}
 	auditBatches, auditLines := intakeLines(batches, "intake-api")
-	if len(auditLines) != 1 || auditLines[0]["req_url"] != "/probe?x=1" || auditLines[0]["resp_body"] != "probe body" {
+	if len(auditLines) != 1 || auditLines[0]["req_url"] != "/probe?x=1" || auditLines[0]["resp_body"] != `"probe body"` {
 		t.Fatalf("audit lines: %v", auditLines)
 	}
 	if src := auditBatches[0].Source; src.Topic != "audit" || len(src.Tags) != 1 || src.Tags[0] != [2]string{"type", "audit"} {

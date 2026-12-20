@@ -9,11 +9,11 @@ import (
 func TestResolveFuzzyClause(t *testing.T) {
 	assert := assert.New(t)
 
-	assert.Equal(" ILIKE ?", resolveFuzzyClause("postgres"))
-	assert.Equal(" LIKE ?", resolveFuzzyClause("mysql"))
-	assert.Equal(" LIKE ?", resolveFuzzyClause("sqlite"))
-	assert.Equal(" LIKE ?", resolveFuzzyClause(""))
-	assert.Equal(" LIKE ?", resolveFuzzyClause("unknown"))
+	assert.Equal(" ILIKE ? ESCAPE '!'", resolveFuzzyClause("postgres"))
+	assert.Equal(" LIKE ? ESCAPE '!'", resolveFuzzyClause("mysql"))
+	assert.Equal(" LIKE ? ESCAPE '!'", resolveFuzzyClause("sqlite"))
+	assert.Equal(" LIKE ? ESCAPE '!'", resolveFuzzyClause(""))
+	assert.Equal(" LIKE ? ESCAPE '!'", resolveFuzzyClause("unknown"))
 }
 
 func TestFuzzyLikeCached(t *testing.T) {
@@ -22,6 +22,6 @@ func TestFuzzyLikeCached(t *testing.T) {
 	first := fuzzyLike()
 	second := fuzzyLike()
 
-	assert.Equal(t, " LIKE ?", first)
+	assert.Equal(t, " LIKE ? ESCAPE '!'", first)
 	assert.Equal(t, first, second)
 }

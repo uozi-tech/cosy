@@ -41,10 +41,13 @@ Source = my-application
 | `APILogStoreName` | string | ✅ | API 日志库名称 |
 | `DefaultLogStoreName` | string | ✅ | 默认日志库名称 |
 | `Source` | string | ❌ | 日志来源标识 |
+| `FlushTimeoutSeconds` | int | ❌ | `logger.Sync` 最多用多少秒发完剩余日志，默认 5，自 v1.38.0 起可用，环境变量为 `SLS_FLUSH_TIMEOUT_SECONDS` |
 
 ## 快速开始
 
 ### 初始化 SLS
+
+使用 `cosy.Boot` 的项目配置好 `[sls]` 即可，不需要写代码。只使用 Logger 的项目：
 
 ```go
 import (
@@ -55,14 +58,17 @@ import (
 
 func main() {
     // 初始化配置
-    settings.InitSettings()
+    settings.Init("app.ini")
 
-    // 创建上下文
-    ctx, cancel := context.WithCancel(context.Background())
-    defer cancel()
+    // 运行日志
+    logger.Init(settings.ServerSettings.RunMode)
+    // 最后执行：发完剩余日志并关闭
+    defer logger.Sync()
 
-    // 初始化 SLS
-    go logger.InitSLS(ctx)
+    // 审计日志
+    if err := logger.InitAuditSLSProducer(context.Background()); err != nil {
+        logger.Warnf("初始化审计日志失败: %v", err)
+    }
 
     // 其他应用逻辑...
 }
@@ -96,38 +102,19 @@ func main() {
 
 ## API 参考
 
-### InitSLS
+### InitAuditSLSProducer
 
 ```go
-func InitSLS(ctx context.Context)
+func InitAuditSLSProducer(ctx context.Context) error
 ```
 
-初始化 SLS 生产者实例。
+初始化审计日志的发送端，需要在 `logger.Init` 之后调用。
 
-**参数：**
-- `ctx`: 上下文，用于控制生产者生命周期
-
-**特性：**
-- 自动创建生产者配置
-- 设置凭证提供者
-- 启用包 ID 生成
-- 添加类型标签
+自 v1.38.0 起，`ctx` 取消时不再关闭发送端，改由 `logger.Sync` 关闭：收到退出信号后服务器还要处理完手上的请求，这些请求的审计记录也要发出。自行调用 `InitAuditSLSProducer` 的项目必须在服务器停止后调用 `logger.Sync()`。
 
 ### 日志缓冲区
 
 日志缓冲区用于在单个请求中收集多个日志项。详细文档请参见 [LogBuffer 文档](./log-buffer.md)。
-
-### ZapLogger
-
-SLS 专用的 Zap 日志适配器。
-
-#### Log
-
-```go
-func (zl ZapLogger) Log(keyvals ...any) error
-```
-
-将 SLS 内部日志转换为 Zap 日志输出。
 
 ## 数据结构
 
@@ -135,41 +122,25 @@ func (zl ZapLogger) Log(keyvals ...any) error
 
 ## 配置详解
 
-### Producer 配置
+### 发送与丢弃
 
-```go
-producerConfig := producer.GetDefaultProducerConfig()
-producerConfig.Logger = &ZapLogger{logger: GetLogger()}
-producerConfig.Endpoint = slsSettings.EndPoint
-producerConfig.CredentialsProvider = provider
-producerConfig.GeneratePackId = true
-producerConfig.LogTags = []*sls.LogTag{
-    {
-        Key:   proto.String("type"),
-        Value: proto.String("audit"),
-    },
-}
-```
+运行日志和审计日志各有一个发送端，写日志只是把它放进内存队列，由后台批量发送：
 
-### 自定义标签
+| 项目 | 行为 |
+|------|------|
+| 攒批 | 满 4096 条、约 5 MiB，或每 200 毫秒发送一次；SLS 单次请求的上限是 10 MB |
+| 队列上限 | 每个发送端 65536 条、100 MiB |
+| 队列已满 | 丢弃新日志并计数，不阻塞调用方 |
+| 500、502、503 | 重试 3 次，仍失败则丢弃这一批并计数 |
+| 其他错误 | 丢弃这一批并计数 |
+| 单条日志超过请求上限 | 丢弃并计数 |
+| 退出 | `logger.Sync` 在 `FlushTimeoutSeconds` 内尽量发完，剩下的丢弃并计数 |
 
-```go
-func InitSLSWithCustomTags(ctx context.Context, customTags map[string]string) {
-    // 基础配置...
+有日志被丢弃时，控制台和日志文件中会出现 `sls producer dropped logs`，带有数量和最近一次的原因，最多每 10 秒一条。发送端自己的错误不会写入 SLS。
 
-    // 添加自定义标签
-    var logTags []*sls.LogTag
-    for key, value := range customTags {
-        logTags = append(logTags, &sls.LogTag{
-            Key:   proto.String(key),
-            Value: proto.String(value),
-        })
-    }
+自 v1.38.0 起按上表运行。v1.37 及更早版本在队列已满时阻塞写日志的请求，SLS 持续不可用时会让整个服务停止响应。
 
-    producerConfig.LogTags = logTags
-    // 其他配置...
-}
-```
+直接使用 `sls` 包的项目需要注意：`Producer.SendLog` 不再阻塞，队列已满时返回 `sls.ErrQueueFull`，该条日志已经丢弃，需要可靠投递的请自行重试。`ProducerConfig` 的 `MaxBatchBytes`、`MaxQueueBytes` 调整上限，`Producer.Dropped()` 返回丢弃的数量，`Producer.Close(ctx)` 是有时间限制的 `SafeClose()`。
 
 ## 使用示例
 
@@ -180,6 +151,7 @@ package main
 
 import (
     "context"
+    "net/http"
     "os"
     "os/signal"
     "syscall"
@@ -192,14 +164,13 @@ import (
 
 func main() {
     // 初始化配置
-    settings.InitSettings()
+    settings.Init("app.ini")
 
-    // 创建上下文
-    ctx, cancel := context.WithCancel(context.Background())
-    defer cancel()
-
-    // 初始化 SLS
-    go logger.InitSLS(ctx)
+    // 初始化日志
+    logger.Init(settings.ServerSettings.RunMode)
+    if err := logger.InitAuditSLSProducer(context.Background()); err != nil {
+        logger.Warnf("初始化审计日志失败: %v", err)
+    }
 
     // 创建 Gin 应用
     r := gin.New()
@@ -221,18 +192,19 @@ func main() {
     r.POST("/api/orders", createOrderHandler)
 
     // 启动服务器
-    go func() {
-        r.Run(":8080")
-    }()
+    srv := &http.Server{Addr: ":8080", Handler: r}
+    go func() { _ = srv.ListenAndServe() }()
 
     // 优雅关闭
     quit := make(chan os.Signal, 1)
     signal.Notify(quit, syscall.SIGINT, syscall.SIGTERM)
     <-quit
 
-    // 取消上下文，关闭 SLS 生产者
-    cancel()
-    time.Sleep(time.Second) // 等待日志发送完成
+    // 先处理完手上的请求，再发完剩余日志
+    ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+    defer cancel()
+    _ = srv.Shutdown(ctx)
+    logger.Sync()
 }
 
 func getOrdersHandler(c *gin.Context) {
@@ -289,8 +261,8 @@ func CustomLogHandler(c *gin.Context, logMap map[string]string) {
         logMap["region"] = region
     }
 
-    // 敏感信息脱敏
-    if strings.Contains(logMap["req_url"], "/auth/") {
+    // 密码、令牌等已默认遮盖，这里处理业务自己的敏感信息
+    if strings.Contains(logMap["req_url"], "/identity/") {
         logMap["req_body"] = "[REDACTED]"
     }
 
@@ -304,84 +276,19 @@ func CustomLogHandler(c *gin.Context, logMap map[string]string) {
 }
 ```
 
-## 性能优化
-
-### 异步发送
-
-```go
-// 日志异步发送，不阻塞主流程
-go func() {
-    defer func() {
-        if r := recover(); r != nil {
-            logger.Error(r)
-        }
-    }()
-
-    log := producer.GenerateLog(uint32(time.Now().Unix()), logMap)
-    err := producerInstance.SendLog(
-        settings.SLSSettings.ProjectName,
-        settings.SLSSettings.LogStoreName,
-        Topic,
-        settings.SLSSettings.Source,
-        log,
-    )
-    if err != nil {
-        logger.Error(err)
-    }
-}()
-```
-
-### 批量发送配置
-
-```go
-producerConfig.TotalSizeLnBytes = 100 * 1024 * 1024  // 100MB
-producerConfig.MaxBlockTime = 60 * 1000             // 60秒
-producerConfig.LingerMs = 2000                      // 2秒
-producerConfig.Retries = 10                         // 重试10次
-```
-
-## 监控和告警
-
-### 发送状态监控
-
-```go
-// 监控日志发送状态
-func MonitorSLSStatus() {
-    ticker := time.NewTicker(time.Minute)
-    defer ticker.Stop()
-
-    for range ticker.C {
-        // 检查生产者状态
-        // 记录发送统计
-        // 告警处理
-    }
-}
-```
-
-### 错误处理
-
-```go
-func HandleSLSError(err error) {
-    logger.Error("SLS发送失败:", err)
-
-    // 可以实现降级策略
-    // 如：写入本地文件、发送到备用服务等
-}
-```
-
 ## 注意事项
 
 1. **网络依赖**：需要稳定的网络连接到阿里云
-2. **权限配置**：确保 AccessKey 具有 SLS 写权限
+2. **权限配置**：启动时会检查 LogStore 和索引，所需权限见 [LogStore 和索引管理](./sls-logstore-management#权限要求)
 3. **配额限制**：注意 SLS 的读写配额限制
-4. **数据安全**：敏感数据建议加密或脱敏
+4. **数据安全**：审计记录默认[脱敏](./middleware#脱敏)，业务敏感信息需要自行处理
 5. **成本控制**：大量日志会产生存储和流量费用
 
 ## 最佳实践
 
-1. **合理配置**：根据业务量调整生产者配置参数
-2. **错误处理**：实现完善的错误处理和降级机制
-3. **监控告警**：对日志发送失败设置监控和告警
+1. **优雅退出**：服务器停止后再调用 `logger.Sync()`
+2. **监控告警**：对控制台或日志文件中的 `sls producer dropped logs` 设置告警
+3. **保留本地日志**：同时开启文件日志，SLS 不可用时仍有记录
 4. **数据治理**：定期清理过期日志，控制存储成本
 5. **安全防护**：保护 AccessKey 安全，定期轮转
 6. **性能测试**：在生产环境部署前进行充分的性能测试

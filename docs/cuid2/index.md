@@ -91,6 +91,8 @@ func GenerateWithLength(length int) string
 func IsCuid(id string) bool
 ```
 
+`IsCuid` 只检查格式：长度为 2–32，首字符是小写字母，其余字符是小写字母或数字。`hello`、`admin` 这样的普通单词同样符合格式，因此返回 `true` 不代表这个 ID 由 `Generate` 生成，更不代表对应的记录存在或者调用者有权访问它。请只用它尽早拒绝明显错误的输入，不要用它做鉴权或防伪造。
+
 ## 性能基准测试
 
 运行基准测试：

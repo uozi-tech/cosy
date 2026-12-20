@@ -16,11 +16,14 @@ type addressStep struct {
 
 type fieldPlan struct {
 	name   string
+	typ    reflect.Type
 	steps  []addressStep
 	decode valueDecoder
 	// next is the index of the next field sharing the same json name (for
-	// squashed structs that repeat a name), or -1.
-	next int
+	// squashed structs that repeat a name), or -1. The first of them lists
+	// the types that the others have.
+	next   int
+	shadow []reflect.Type
 }
 
 type decodePlan struct {
@@ -32,6 +35,9 @@ type decodePlan struct {
 	// of the input map per decode.
 	index      map[string]int
 	lowerIndex map[string]int
+	// hidden holds the fields tagged json:"-" that cosy:"json:name" accepts
+	// under another name. They are not decoded, a hook has to store them.
+	hidden map[string]reflect.Type
 }
 
 var (

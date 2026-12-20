@@ -3,9 +3,11 @@ package kernel
 import (
 	"context"
 	"crypto/tls"
+	"errors"
 	"fmt"
 	"net"
 	"net/http"
+	"slices"
 	"sync"
 	"time"
 
@@ -23,6 +25,8 @@ const (
 
 // Server interface defines the common operations for all protocol servers
 type Server interface {
+	// Start serves until Shutdown. An error means that the server cannot serve,
+	// or no longer does.
 	Start(ctx context.Context, listener net.Listener, handler http.Handler) error
 	Shutdown(ctx context.Context) error
 	Protocol() string
@@ -32,6 +36,8 @@ type Server interface {
 type ProtocolManager struct {
 	servers []Server
 	handler http.Handler
+	mu      sync.Mutex
+	stop    context.CancelFunc // ends the context that the servers got from start
 }
 
 // NewProtocolManager creates a new protocol manager
@@ -47,28 +53,91 @@ func (pm *ProtocolManager) AddServer(server Server) {
 	pm.servers = append(pm.servers, server)
 }
 
-// StartAll starts all registered servers
+// StartAll starts all registered servers. If one of them fails to start, it
+// shuts down the others and returns the error.
 func (pm *ProtocolManager) StartAll(ctx context.Context, listener net.Listener) error {
-	for _, server := range pm.servers {
-		go func(srv Server) {
-			if err := srv.Start(ctx, listener, pm.handler); err != nil {
-				logger.Errorf("Failed to start %s server: %v", srv.Protocol(), err)
-			}
-		}(server)
-	}
-	return nil
+	_, err := pm.start(ctx, listener)
+	return err
 }
 
-// ShutdownAll gracefully shuts down all servers
-func (pm *ProtocolManager) ShutdownAll(ctx context.Context) error {
-	var lastErr error
+// start starts the servers one after the other and gives each a moment to fail,
+// e.g. because its port is taken. Errors that come later go to the channel it
+// returns, which is never closed.
+func (pm *ProtocolManager) start(parent context.Context, listener net.Listener) (_ <-chan error, err error) {
+	ctx, stop := context.WithCancel(parent)
+	pm.mu.Lock()
+	pm.stop = stop
+	pm.mu.Unlock()
+	defer func() {
+		if err != nil {
+			// parent may be what ended the start, the requests still get their time
+			shutdownCtx, cancel := context.WithTimeout(context.WithoutCancel(parent), settings.ServerSettings.ShutdownTimeout())
+			defer cancel()
+			_ = pm.ShutdownAll(shutdownCtx)
+		}
+	}()
+
+	handler := pm.handler
 	for _, server := range pm.servers {
-		if err := server.Shutdown(ctx); err != nil {
-			logger.Errorf("Error shutting down %s server: %v", server.Protocol(), err)
-			lastErr = err
+		if h3, ok := server.(*HTTP3Server); ok {
+			handler = h3.announce(handler)
 		}
 	}
-	return lastErr
+
+	failed := make(chan error, len(pm.servers))
+	for _, server := range pm.servers {
+		go func() {
+			// Errors due to context cancellation are expected during shutdown
+			if err := server.Start(ctx, listener, handler); err != nil && ctx.Err() == nil {
+				logger.Errorf("%s server failed: %v", server.Protocol(), err)
+				failed <- err
+			}
+		}()
+
+		select {
+		case err := <-failed:
+			return nil, err
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		case <-time.After(100 * time.Millisecond):
+		}
+	}
+	return failed, nil
+}
+
+// ShutdownAll gracefully shuts down all servers, at the same time, so that each
+// of them has until the deadline of ctx.
+func (pm *ProtocolManager) ShutdownAll(ctx context.Context) error {
+	// Shutdown does nothing for a server that has not come to listening yet.
+	// This keeps it from doing so afterwards.
+	pm.mu.Lock()
+	if pm.stop != nil {
+		pm.stop()
+	}
+	pm.mu.Unlock()
+
+	errs := make([]error, len(pm.servers))
+	var wg sync.WaitGroup
+	for i, server := range pm.servers {
+		wg.Go(func() {
+			if errs[i] = server.Shutdown(ctx); errs[i] != nil {
+				logger.Errorf("Error shutting down %s server: %v", server.Protocol(), errs[i])
+			}
+		})
+	}
+	wg.Wait()
+	return errors.Join(errs...)
+}
+
+// newHTTPServer creates the server for HTTP/1.1 and HTTP/2
+func newHTTPServer(handler http.Handler) *http.Server {
+	return &http.Server{
+		Handler:           handler,
+		ReadHeaderTimeout: settings.ServerSettings.ReadHeaderTimeout(),
+		ReadTimeout:       settings.ServerSettings.ReadTimeout(),
+		WriteTimeout:      settings.ServerSettings.WriteTimeout(),
+		IdleTimeout:       settings.ServerSettings.IdleTimeout(),
+	}
 }
 
 // HTTPServer implements HTTP/1.1 server
@@ -84,9 +153,7 @@ func NewHTTPServer() *HTTPServer {
 
 // Start starts the HTTP/1.1 server
 func (h *HTTPServer) Start(ctx context.Context, listener net.Listener, handler http.Handler) error {
-	server := &http.Server{
-		Handler: handler,
-	}
+	server := newHTTPServer(handler)
 	h.mu.Lock()
 	h.server = server
 	h.mu.Unlock()
@@ -120,6 +187,8 @@ func (h *HTTPServer) Shutdown(ctx context.Context) error {
 	h.mu.RUnlock()
 	if server != nil {
 		if err := server.Shutdown(ctx); err != nil {
+			// What is still running would otherwise go on until its client leaves
+			_ = server.Close()
 			return fmt.Errorf("failed to shutdown HTTP/1.1 server: %w", err)
 		}
 	}
@@ -139,34 +208,38 @@ type HTTPSServer struct {
 	enableH2  bool // Track if HTTP/2 is enabled
 }
 
+// withNextProtos returns a copy of tlsConfig, which the servers share, that
+// offers protocols as well.
+func withNextProtos(tlsConfig *tls.Config, protocols ...string) *tls.Config {
+	tlsConfig = tlsConfig.Clone()
+	tlsConfig.NextProtos = slices.Concat(tlsConfig.NextProtos, protocols)
+	return tlsConfig
+}
+
 // NewHTTPSServer creates a new HTTPS server with optional HTTP/2 support
 func NewHTTPSServer(tlsConfig *tls.Config) *HTTPSServer {
-	// Configure TLS for HTTP/2
-	if tlsConfig.NextProtos == nil {
-		tlsConfig.NextProtos = []string{}
-	}
-
 	enableH2 := settings.ServerSettings.EnableH2
 
 	// Add protocols to ALPN based on configuration
+	protocols := []string{"http/1.1"}
 	if enableH2 {
-		tlsConfig.NextProtos = append(tlsConfig.NextProtos, "h2", "http/1.1")
-	} else {
-		tlsConfig.NextProtos = append(tlsConfig.NextProtos, "http/1.1")
+		protocols = []string{"h2", "http/1.1"}
 	}
 
 	return &HTTPSServer{
-		tlsConfig: tlsConfig,
+		tlsConfig: withNextProtos(tlsConfig, protocols...),
 		enableH2:  enableH2,
 	}
 }
 
 // Start starts the HTTPS server with HTTP/2 support
 func (h *HTTPSServer) Start(ctx context.Context, listener net.Listener, handler http.Handler) error {
-	server := &http.Server{
-		Handler:   handler,
-		TLSConfig: h.tlsConfig,
-	}
+	server := newHTTPServer(handler)
+	server.TLSConfig = h.tlsConfig
+	// Leaving h2 out of NextProtos does not turn HTTP/2 off, net/http adds it.
+	server.Protocols = new(http.Protocols)
+	server.Protocols.SetHTTP1(true)
+	server.Protocols.SetHTTP2(h.enableH2)
 	h.mu.Lock()
 	h.server = server
 	h.mu.Unlock()
@@ -200,6 +273,7 @@ func (h *HTTPSServer) Shutdown(ctx context.Context) error {
 	h.mu.RUnlock()
 	if server != nil {
 		if err := server.Shutdown(ctx); err != nil {
+			_ = server.Close()
 			return fmt.Errorf("failed to shutdown HTTPS server: %w", err)
 		}
 	}
@@ -218,71 +292,97 @@ func (h *HTTPSServer) Protocol() string {
 type HTTP3Server struct {
 	mu        sync.RWMutex
 	server    *http3.Server
+	conn      net.PacketConn
 	tlsConfig *tls.Config
 }
 
 // NewHTTP3Server creates a new HTTP/3 server
 func NewHTTP3Server(tlsConfig *tls.Config) *HTTP3Server {
-	// Configure TLS for HTTP/3
-	if tlsConfig.NextProtos == nil {
-		tlsConfig.NextProtos = []string{}
-	}
-	tlsConfig.NextProtos = append(tlsConfig.NextProtos, "h3")
-
 	return &HTTP3Server{
-		tlsConfig: tlsConfig,
+		tlsConfig: withNextProtos(tlsConfig, "h3"),
 	}
 }
 
 // Start starts the HTTP/3 server
 func (h *HTTP3Server) Start(ctx context.Context, listener net.Listener, handler http.Handler) error {
 	// HTTP/3 uses UDP with port reuse on the same port as TCP
-	tcpAddr := listener.Addr().(*net.TCPAddr)
+	tcpAddr, ok := listener.Addr().(*net.TCPAddr)
+	if !ok {
+		return fmt.Errorf("failed to start HTTP/3 server: it uses the port of a TCP listener, but this one is %s", listener.Addr().Network())
+	}
+
+	conn, err := net.ListenUDP("udp", net.UDPAddrFromAddrPort(tcpAddr.AddrPort()))
+	if err != nil {
+		return fmt.Errorf("failed to start HTTP/3 server: %w", err)
+	}
 
 	server := &http3.Server{
-		Addr:      tcpAddr.String(), // Use TCP address for port reuse
-		Handler:   handler,
-		TLSConfig: h.tlsConfig,
+		Handler:           handler,
+		TLSConfig:         h.tlsConfig,
+		ReadHeaderTimeout: settings.ServerSettings.ReadHeaderTimeout(),
+		IdleTimeout:       settings.ServerSettings.IdleTimeout(),
 	}
 	h.mu.Lock()
-	h.server = server
+	h.server, h.conn = server, conn
 	h.mu.Unlock()
 
-	// Start the server and handle errors properly
-	errChan := make(chan error, 1)
-	go func() {
-		defer close(errChan)
-		if err := server.ListenAndServe(); err != nil && err != http.ErrServerClosed {
-			errChan <- err
-		} else {
-			errChan <- nil
-		}
-	}()
-
-	// Wait a bit to see if the server starts successfully or fails immediately
+	// Check if context is already cancelled before starting
 	select {
-	case err := <-errChan:
-		if err != nil {
-			return fmt.Errorf("failed to start HTTP/3 server: %w", err)
-		}
-	case <-time.After(200 * time.Millisecond):
-		// Server seems to be starting successfully
 	case <-ctx.Done():
+		_ = conn.Close()
 		return ctx.Err()
+	default:
+	}
+
+	if err := server.Serve(conn); err != nil && err != http.ErrServerClosed {
+		_ = conn.Close()
+		return fmt.Errorf("failed to start HTTP/3 server: %w", err)
 	}
 
 	return nil
 }
 
+// announce wraps handler so that its responses tell clients about the HTTP/3
+// server, which they have no other way to find.
+func (h *HTTP3Server) announce(handler http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		h.mu.RLock()
+		server := h.server
+		h.mu.RUnlock()
+		if server != nil {
+			// It fails while the server is not listening, nothing to announce then
+			_ = server.SetQUICHeaders(w.Header())
+		}
+		handler.ServeHTTP(w, r)
+	})
+}
+
 // Shutdown gracefully shuts down the HTTP/3 server
 func (h *HTTP3Server) Shutdown(ctx context.Context) error {
 	h.mu.RLock()
-	server := h.server
+	server, conn := h.server, h.conn
 	h.mu.RUnlock()
-	if server != nil {
-		if err := server.Close(); err != nil {
-			return fmt.Errorf("failed to shutdown HTTP/3 server: %w", err)
-		}
+	if server == nil {
+		return nil
+	}
+
+	done := make(chan error, 1)
+	go func() {
+		// When ctx expires this closes the connections, but goes on waiting
+		// for the handlers.
+		err := server.Shutdown(ctx)
+		_ = conn.Close()
+		done <- err
+	}()
+
+	var err error
+	select {
+	case err = <-done:
+	case <-ctx.Done():
+		err = ctx.Err()
+	}
+	if err != nil {
+		return fmt.Errorf("failed to shutdown HTTP/3 server: %w", err)
 	}
 	return nil
 }

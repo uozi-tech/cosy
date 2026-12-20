@@ -1,17 +1,22 @@
-//go:build !cuid2 && !uuid && !sonyflake_str
+//go:build !cuid2 && !uuid
 
 package cosy
 
 import (
-	"github.com/spf13/cast"
 	"github.com/uozi-tech/cosy/model"
 )
 
-func toBatchIDs(ids []string) []model.IDType {
+// toBatchIDs converts the ids of a batch. It returns false if one of them is
+// malformed.
+func toBatchIDs(ids []string) ([]model.IDType, bool) {
 	batchIDs := make([]model.IDType, 0, len(ids))
 	for _, id := range ids {
-		batchIDs = append(batchIDs, model.IDType(cast.ToUint64(id)))
+		batchID, ok := parseID(id)
+		if !ok {
+			return nil, false
+		}
+		batchIDs = append(batchIDs, batchID)
 	}
 
-	return batchIDs
+	return batchIDs, true
 }

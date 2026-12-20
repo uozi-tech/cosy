@@ -18,6 +18,19 @@ Cosy 提供了以下内置筛选器：
 | `search` | 全局模糊搜索 | `cosy:"list:search"` | 在标记了 `search` 的多个字段上使用 `?search=keyword` 进行模糊匹配（OR 组合） |
 | `preload` | 预加载关联 | `cosy:"list:preload"` | 预加载该字段对应的关联数据 |
 
+### OR 组合
+
+`or_eq`、`or_in`、`or_fussy` 的所有条件之间用 OR 连接，合在一对括号中，再与其他筛选条件和 `GormScope` 用 AND 连接。`v1.38.0` 之前它们没有括号，满足其中任意一个的记录会绕过其他条件。
+
+在自己的代码中可以使用 `filter.QueryToOrSearch(c, db, equal, in, fussy)` 得到同样的条件。
+
+### 通配符与数量限制
+
+自 `v1.38.0` 起：
+
+- `fussy`、`or_fussy`、`search` 把值中的 `%` 和 `_` 当作普通字符，`?name=100%` 只匹配包含 `100%` 的记录。之前它们是 LIKE 的通配符。需要让客户端使用通配符时，请编写自定义筛选器。
+- `fussy` 的 `field[]` 最多 100 个值，`in` 和 `or_in` 最多 1000 个值，超出时列表返回 400。对应的常量是 `filter.MaxFuzzyValues` 和 `filter.MaxValues`，查询返回的错误是 `filter.ErrTooManyValues`。
+
 ## CamelCase Query 参数
 
 当模型字段定义为 `json:"camelCase"` 且数据库列通过 `gorm:"column:snake_case"` 指定时，内置筛选器会自动完成 query key 到数据库列的映射。
@@ -76,6 +89,8 @@ func init() {
     filter.RegisterFilter("fussy[my]", MyFilter{})
 }
 ```
+
+自 `v1.38.0` 起，`filter.RegisterFilter` 可以在处理请求的同时调用。需要查找已注册的筛选器时，请使用 `filter.GetFilter(name)`，直接读写 `filter.FilterMap` 没有并发保护。
 
 ### 在模型中使用自定义筛选器
 

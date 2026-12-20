@@ -63,7 +63,7 @@ func ErrorHandler(c *gin.Context, err error)
 
 3. 其他情况（通常情况是未知错误、或者是由于设计缺陷引起）
 
-在 `ServerSettings.RunMode` 为 `debug`, `testing` 的情况下，函数会输出：
+在 `ServerSettings.RunMode` 为 `debug`、`test` 的情况下，函数会输出：
 ```json
 {
   "message": "未知的错误信息"
@@ -183,3 +183,64 @@ func processItem() error {
 ```
 
 如果传入的不是 `cosy.Error` 类型的错误，函数会原样返回错误而不做任何修改。
+
+## 请求数据无法写入模型
+
+`Create`、`Modify` 和 `Custom` 在校验通过之后把请求数据写入模型。数据与字段类型不符（例如向整数字段提交 `"abc"`）或数值超出字段范围时，自 `v1.38.0` 起响应 400，`debug` 和 `release` 模式相同：
+
+```json
+{
+  "code": 400,
+  "message": "1 error(s) decoding:\n\n* cannot parse 'age' as int: invalid syntax"
+}
+```
+
+此前响应 500，在 `release` 模式下 `message` 为 `Server Error`。响应体的结构没有变化。
+
+每条错误以 `* ` 开头，格式如下，一次最多列出 20 条：
+
+| 格式 | 含义 |
+|---|---|
+| `cannot parse '字段' as int: 原因`（或 `uint`、`float`、`bool`） | 无法转换，或超出范围（`value out of range`） |
+| `'字段' expected type '类型', got unconvertible type '类型'` | JSON 类型不符 |
+| `'字段' expected a map, got '类型'` | 需要对象 |
+| `error decoding '字段': 原因` | 时间、日期、`decimal` 等类型无法解析 |
+
+自 `v1.38.0` 起，错误文本不再包含提交的值和 map 的键名（显示为 `labels[*]`），它会写入日志和响应，而提交的内容可能是密码。直接调用 `map2struct.WeakDecode` 得到的错误文本也是如此，其状态码由调用方决定。
+
+## 声明 HTTP 状态码
+
+在 `v1.38.0` 中，我们新增了 `cosy.WithHTTPStatus` 函数，用于声明某个错误由 `cosy.ErrHandler`（以及 `ctx.AbortWithError`）响应时使用的 HTTP 状态码。
+
+```go
+func WithHTTPStatus(err error, status int) error
+```
+
+此前所有 `cosy.Error` 都以 HTTP 500 响应；不声明时仍然是 500，现有代码的行为不变。推荐在定义错误的地方一并声明：
+
+```go
+package article
+
+import (
+	"net/http"
+
+	"github.com/uozi-tech/cosy"
+)
+
+var (
+	e                  = cosy.NewErrorScope("article")
+	ErrArticleNotFound = cosy.WithHTTPStatus(e.New(4041, "Article not found"), http.StatusNotFound)
+	ErrSlugConflict    = cosy.WithHTTPStatus(e.New(4091, "Slug already exists"), http.StatusConflict)
+)
+```
+
+说明：
+
+- 响应体不变，仍然是 `scope`、`code`、`message`、`params`，状态码不会出现在 JSON 里（`Error.HTTPStatus` 的 JSON 标签是 `-`）。
+- `WithHTTPStatus` 返回一个新的错误副本，不修改传入的错误；传入的不是 `cosy.Error` 时原样返回。
+- 只接受 400–599，其他值在响应时被忽略，仍然返回 500。
+- 经 `fmt.Errorf("...: %w", err)` 包装后状态码依然生效；`cosy.WrapErrorWithParams` 会保留状态码（同时不再与原错误共享 `Params` 的底层数组）。
+- 动态创建的错误（例如 `e.NewWithParams(...)`）在返回处包一层 `cosy.WithHTTPStatus` 即可。
+- 文档生成器（`errdef`）按 `e.New(code, "message")` 匹配，写成上例的一行形式不影响生成。
+- 把已有错误从 500 改成 4xx 时，请先确认前端对 401 / 403 / 404 等状态的全局处理（例如 401 跳转登录）不会误伤业务错误。
+

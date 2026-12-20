@@ -121,8 +121,24 @@ type Config struct {
     LogLevel                  LogLevel      // 日志级别
     IgnoreRecordNotFoundError bool          // 是否忽略记录未找到错误
     Colorful                  bool          // 是否启用彩色输出
+    ParameterizedQueries      bool          // 是否隐藏参数值
 }
 ```
+
+## 参数值
+
+自 v1.38.0 起，release 模式下的 SQL 日志只有语句，不带参数值，因为参数值可能是密码哈希、令牌或个人信息。慢查询和出错的语句、写入 SLS 与日志直写的 SQL 也一样：
+
+```
+[856.234ms] [rows:1] UPDATE users SET password = ? WHERE id = ?
+```
+
+- 需要在 release 模式下显示参数值时，设置 `[log]` 的 `ShowSQLValues = true`（环境变量 `LOG_SHOW_SQL_VALUES`）
+- debug 模式仍显示参数值。单独隐藏时，把日志器的 `ParameterizedQueries` 设为 `true`，例如 `logger.DefaultGormLogger.ParameterizedQueries = true`，在 `cosy.InitDB` 之前设置
+- 是否为 release 模式取决于 `[server]` 的 `RunMode`
+- 直接拼接进语句的值，以及数据库错误信息中的值（例如 MySQL 的 `Duplicate entry '...'`）不受影响
+
+自 v1.38.0 起，控制台中的 SQL 只占一行，语句里的换行显示为 `\n`。
 
 ## 日志格式
 
@@ -377,4 +393,4 @@ func UserHandler(c *gin.Context) {
 2. **慢查询优化**：定期分析慢查询日志，优化数据库性能
 3. **错误监控**：建立数据库错误监控和告警机制
 4. **日志轮转**：定期清理本地日志文件
-5. **安全考虑**：避免在日志中记录敏感数据（如密码）
+5. **安全考虑**：避免在日志中记录敏感数据（如密码），用占位符传参而不是拼接 SQL

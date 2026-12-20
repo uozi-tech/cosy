@@ -3,8 +3,10 @@ package cosy
 import (
 	"net/http"
 
-	"github.com/spf13/cast"
+	"github.com/gin-gonic/gin"
+	"github.com/samber/lo"
 	"github.com/uozi-tech/cosy/model"
+	"gorm.io/gorm/clause"
 )
 
 type batchDeleteStruct[T any] struct {
@@ -24,21 +26,36 @@ func (c *Ctx[T]) BatchDestroy() {
 				c.Abort()
 				return
 			}
+			if len(batchDeleteData.IDs) > maxBatchIDs {
+				c.JSON(http.StatusNotAcceptable, NewValidateError(gin.H{"ids": batchIDsTooMany}))
+				c.Abort()
+				return
+			}
 			c.BatchEffectedIDs = batchDeleteData.IDs
 			if len(c.BatchEffectedIDs) == 0 {
 				c.JSON(http.StatusNoContent, nil)
 				c.Abort()
 				return
 			}
+			if _, ok := c.batchIDs(); !ok {
+				return
+			}
 			prepareHook(ctx)
 		}).
 		SetBeforeExecute(beforeExecuteHook).
 		SetGormAction(func(ctx *Ctx[T]) {
-			if cast.ToBool(c.Query("permanent")) || c.permanentlyDelete {
-				ctx.Tx = ctx.Tx.Unscoped()
+			ids, ok := c.batchIDs()
+			if !ok {
+				return
 			}
-			ctx.Tx = ctx.applyGormScopes(ctx.Tx)
-			err := ctx.Tx.Delete(&c.OriginModel, toBatchIDs(c.BatchEffectedIDs)).Error
+			if c.deletesPermanently() {
+				ctx.Tx = unscopedSession(ctx.Tx)
+			}
+			// Not Delete(&c.OriginModel, ids): GORM drops that condition when a
+			// hook has left no ids, and everything in the scopes would go.
+			err := ctx.scopedWrite().
+				Where(clause.IN{Column: clause.PrimaryColumn, Values: lo.ToAnySlice(ids)}).
+				Delete(&c.OriginModel).Error
 			if err != nil {
 				ctx.AbortWithError(err)
 				return
@@ -59,6 +76,11 @@ func (c *Ctx[T]) BatchRecover() {
 				c.Abort()
 				return
 			}
+			if len(batchDeleteData.IDs) > maxBatchIDs {
+				c.JSON(http.StatusNotAcceptable, NewValidateError(gin.H{"ids": batchIDsTooMany}))
+				c.Abort()
+				return
+			}
 			c.BatchEffectedIDs = batchDeleteData.IDs
 
 			if len(c.BatchEffectedIDs) == 0 {
@@ -66,13 +88,20 @@ func (c *Ctx[T]) BatchRecover() {
 				c.Abort()
 				return
 			}
+			if _, ok := c.batchIDs(); !ok {
+				return
+			}
 			prepareHook(ctx)
 		}).
 		SetBeforeExecute(beforeExecuteHook[T]).
 		SetGormAction(func(ctx *Ctx[T]) {
-			ctx.Tx = ctx.Tx.Unscoped()
-			ctx.Tx = ctx.applyGormScopes(ctx.Tx)
-			result := ctx.Tx.Where(c.itemKey+" in ?", toBatchIDs(c.BatchEffectedIDs)).Model(&c.Model)
+			ids, ok := c.batchIDs()
+			if !ok {
+				return
+			}
+			ctx.Tx = unscopedSession(ctx.Tx)
+			result := ctx.scopedWrite().
+				Where(c.itemKey+" in ?", ids).Model(&c.Model)
 
 			var err error
 			resolvedModel := model.GetResolvedModel[T]()
@@ -93,4 +122,15 @@ func (c *Ctx[T]) BatchRecover() {
 			ctx.JSON(http.StatusNoContent, nil)
 		}).
 		DestroyOrRecover()
+}
+
+// batchIDs returns the ids of a batch. It answers 406 and returns false if one
+// of them is malformed.
+func (c *Ctx[T]) batchIDs() ([]model.IDType, bool) {
+	ids, ok := toBatchIDs(c.BatchEffectedIDs)
+	if !ok {
+		c.JSON(http.StatusNotAcceptable, NewValidateError(gin.H{"ids": "invalid"}))
+		c.Abort()
+	}
+	return ids, ok
 }

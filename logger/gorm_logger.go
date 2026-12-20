@@ -6,9 +6,11 @@ import (
 	"fmt"
 	"log"
 	"os"
+	"regexp"
 	"time"
 
 	"github.com/gin-gonic/gin"
+	"github.com/uozi-tech/cosy/settings"
 	"go.uber.org/zap/zapcore"
 	gormlogger "gorm.io/gorm/logger"
 )
@@ -98,7 +100,7 @@ func (l *GormLogger) Info(ctx context.Context, msg string, data ...any) {
 			sessionLogger.logSQL(zapcore.InfoLevel, fmt.Sprintf(msg, data...), fileWithLineNum())
 			return
 		}
-		l.Printf(l.infoStr+msg, append([]any{fileWithLineNum()}, data...)...)
+		l.Printf(l.infoStr+"%s", fileWithLineNum(), escapeControl(fmt.Sprintf(msg, data...)))
 	}
 }
 
@@ -109,7 +111,7 @@ func (l *GormLogger) Warn(ctx context.Context, msg string, data ...any) {
 			sessionLogger.logSQL(zapcore.WarnLevel, fmt.Sprintf(msg, data...), fileWithLineNum())
 			return
 		}
-		l.Printf(l.warnStr+msg, append([]any{fileWithLineNum()}, data...)...)
+		l.Printf(l.warnStr+"%s", fileWithLineNum(), escapeControl(fmt.Sprintf(msg, data...)))
 	}
 }
 
@@ -120,18 +122,28 @@ func (l *GormLogger) Error(ctx context.Context, msg string, data ...any) {
 			sessionLogger.logSQL(zapcore.ErrorLevel, fmt.Sprintf(msg, data...), fileWithLineNum())
 			return
 		}
-		l.Printf(l.errStr+msg, append([]any{fileWithLineNum()}, data...)...)
+		l.Printf(l.errStr+"%s", fileWithLineNum(), escapeControl(fmt.Sprintf(msg, data...)))
 	}
 }
 
-// ParamsFilter implements gorm.ParamsFilter so ParameterizedQueries works with
-// the custom logger the same way it does with GORM's default logger.
+// hidesValues reports whether statements are logged without their values: with
+// ParameterizedQueries, as in GORM's default logger, and in release mode, where
+// the values, among them password hashes and tokens, need [log] ShowSQLValues.
+func (l *GormLogger) hidesValues() bool {
+	return l.Config.ParameterizedQueries ||
+		settings.ServerSettings.RunMode == gin.ReleaseMode && !settings.LogSettings.ShowSQLValues
+}
+
+// ParamsFilter implements gorm.ParamsFilter.
 func (l *GormLogger) ParamsFilter(ctx context.Context, sql string, params ...any) (string, []any) {
-	if l.Config.ParameterizedQueries {
+	if l.hidesValues() {
 		return sql, nil
 	}
 	return sql, params
 }
+
+// barePlaceholder is what GORM makes of $1 when it has no value for it.
+var barePlaceholder = regexp.MustCompile(`\$(\d+)\$`)
 
 // Trace implements the gormlogger.Interface interface
 func (l *GormLogger) Trace(ctx context.Context, begin time.Time, fc func() (string, int64), err error) {
@@ -140,64 +152,46 @@ func (l *GormLogger) Trace(ctx context.Context, begin time.Time, fc func() (stri
 	}
 
 	elapsed := time.Since(begin)
-	sql, rows := fc()
+	sql, affected := fc()
 
-	// The caller location (skipping gorm internal and logger files) is only
-	// resolved for statements that are actually logged.
-	var caller string
-	var logLevel zapcore.Level
-	var message string
-	sessionLogger := sessionLoggerFromContext(ctx)
-
+	// note is what the line says about the statement, if anything.
+	var level zapcore.Level
+	var format, note string
 	switch {
 	case err != nil && l.LogLevel >= gormlogger.Error && (!errors.Is(err, gormlogger.ErrRecordNotFound) || !l.IgnoreRecordNotFoundError):
-		caller = fileWithLineNum()
-		logLevel = zapcore.ErrorLevel
-		if rows == -1 {
-			if sessionLogger == nil {
-				l.Printf(l.traceErrStr, caller, err, float64(elapsed.Nanoseconds())/1e6, "-", sql)
-			}
-			message = fmt.Sprintf("[%.3fms] [rows:%v] %s %s", float64(elapsed.Nanoseconds())/1e6, "-", err, sql)
-		} else {
-			if sessionLogger == nil {
-				l.Printf(l.traceErrStr, caller, err, float64(elapsed.Nanoseconds())/1e6, rows, sql)
-			}
-			message = fmt.Sprintf("[%.3fms] [rows:%v] %s %s", float64(elapsed.Nanoseconds())/1e6, rows, err, sql)
-		}
+		level, format, note = zapcore.ErrorLevel, l.traceErrStr, err.Error()
 	case elapsed > l.SlowThreshold && l.SlowThreshold != 0 && l.LogLevel >= gormlogger.Warn:
-		caller = fileWithLineNum()
-		logLevel = zapcore.WarnLevel
-		slowLog := fmt.Sprintf("SLOW SQL >= %v", l.SlowThreshold)
-		if rows == -1 {
-			if sessionLogger == nil {
-				l.Printf(l.traceWarnStr, caller, slowLog, float64(elapsed.Nanoseconds())/1e6, "-", sql)
-			}
-			message = fmt.Sprintf("[%.3fms] [rows:%v] %s %s", float64(elapsed.Nanoseconds())/1e6, "-", slowLog, sql)
-		} else {
-			if sessionLogger == nil {
-				l.Printf(l.traceWarnStr, caller, slowLog, float64(elapsed.Nanoseconds())/1e6, rows, sql)
-			}
-			message = fmt.Sprintf("[%.3fms] [rows:%v] %s %s", float64(elapsed.Nanoseconds())/1e6, rows, slowLog, sql)
-		}
+		level, format, note = zapcore.WarnLevel, l.traceWarnStr, fmt.Sprintf("SLOW SQL >= %v", l.SlowThreshold)
 	case l.LogLevel == gormlogger.Info:
-		caller = fileWithLineNum()
-		logLevel = zapcore.InfoLevel
-		if rows == -1 {
-			if sessionLogger == nil {
-				l.Printf(l.traceStr, caller, float64(elapsed.Nanoseconds())/1e6, "-", sql)
-			}
-			message = fmt.Sprintf("[%.3fms] [rows:%v] %s", float64(elapsed.Nanoseconds())/1e6, "-", sql)
-		} else {
-			if sessionLogger == nil {
-				l.Printf(l.traceStr, caller, float64(elapsed.Nanoseconds())/1e6, rows, sql)
-			}
-			message = fmt.Sprintf("[%.3fms] [rows:%v] %s", float64(elapsed.Nanoseconds())/1e6, rows, sql)
-		}
+		level, format = zapcore.InfoLevel, l.traceStr
+	default:
+		return
 	}
 
-	if sessionLogger != nil && message != "" {
-		sessionLogger.logSQL(logLevel, message, caller)
+	ms := float64(elapsed.Nanoseconds()) / 1e6
+	var rows any = affected
+	if affected == -1 {
+		rows = "-"
 	}
+	if l.hidesValues() {
+		sql = barePlaceholder.ReplaceAllString(sql, "$$$1")
+	}
+	// The caller location (skipping gorm internal and logger files) is only
+	// resolved for statements that are actually logged.
+	caller := fileWithLineNum()
+
+	if sessionLogger := sessionLoggerFromContext(ctx); sessionLogger != nil {
+		if note != "" {
+			note += " "
+		}
+		sessionLogger.logSQL(level, fmt.Sprintf("[%.3fms] [rows:%v] %s%s", ms, rows, note, sql), caller)
+		return
+	}
+	args := []any{caller}
+	if level != zapcore.InfoLevel {
+		args = append(args, escapeControl(note))
+	}
+	l.Printf(format, append(args, ms, rows, escapeControl(sql))...)
 }
 
 func sessionLoggerFromContext(ctx context.Context) *SessionLogger {

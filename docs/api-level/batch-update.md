@@ -72,6 +72,12 @@ flowchart TD
   EX --> OK200[200 OK 返回 ok]
 ```
 
+::: tip ids 的格式
+`ids` 是字符串或数字组成的数组，最多 65000 个（受数据库单条语句的参数上限约束）。格式不符时接口返回 `406`，`errors.ids` 为违反的规则。批量删除和批量恢复有同样的数量限制。
+
+自 `v1.38.0` 起，`ids` 在 `BeforeExecuteHook` 之前校验。如果客户端提交的是名称之类的值，请在 `BeforeDecodeHook` 中把 `ctx.Payload["ids"]` 换成记录的 ID。
+:::
+
 ::: warning 空 payload
 `data` 中只有带 `batch` 标记的字段会被写入。如果 `data` 里没有任何可批量更新的字段，
 接口会返回 `406` 的 `ValidateError`，其中 `errors.body` 为 `empty payload`，不会执行任何写入。
@@ -103,7 +109,7 @@ func BatchModifyUser(c *gin.Context) {
 }
 ```
 
-使用事务后，如果在任何一个钩子中出现错误或者调用了 `Abort` 方法，事务将自动回滚。
+使用事务后，如果在任何一个钩子中出现错误、发生 panic 或者调用了 `Abort` 方法，事务将自动回滚。自 `v1.38.0` 起，提交事务失败时接口会返回错误，而不是成功。
 
 在钩子函数中，你可以通过 `c.Tx` 获取事务对象（*gorm.DB），用于在同一事务中执行其他数据库操作：
 
@@ -182,5 +188,34 @@ ctx.GetSelectedFields() []string
 前端传递的需要修改的 ID 列表，可以在 BeforeExecuteHook 和 ExecutedHook 中使用。
 
 ```go
-ctx.BatchEffectedIDs []uint64
+ctx.BatchEffectedIDs []string
 ```
+
+## 调整顺序
+
+`UpdateOrder()` 用于拖动排序，模型需要有 `order_id` 列。
+
+```go
+func UpdateUserOrder(c *gin.Context) {
+   cosy.Core[model.User](c).UpdateOrder()
+}
+```
+
+请求体：
+
+```json
+{
+  "target_id": "3",
+  "direction": 1,
+  "affected_ids": ["1", "2"]
+}
+```
+
+`affected_ids` 中的记录移动 `direction`（`1` 或 `-1`），`target_id` 指定的记录向相反方向移动 `affected_ids` 的数量。
+
+自 `v1.38.0` 起：
+
+- 两次更新在同一个事务中执行，任意一次失败都会回滚。
+- 应用 `GormScope`，范围外的记录不会被修改。
+- 执行 `PrepareHook`、`BeforeExecuteHook` 和 `ExecutedHook`，之前注册的钩子不会执行。
+- `target_id` 必须是字符串或数字，`affected_ids` 的每一项也是如此，并且最多 65000 个，否则返回 406。

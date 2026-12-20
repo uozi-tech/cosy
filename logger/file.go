@@ -67,8 +67,14 @@ func NewFileCores(mode string, highPriority, lowPriority zapcore.LevelEnabler) (
 		errorSyncer = zapcore.AddSync(errorWriter)
 		infoSyncer = zapcore.AddSync(infoWriter)
 	} else if settings.LogSettings.EnableRotate {
-		errorSyncer = newRotateWriteSyncer(filepath.Join(settings.LogSettings.Dir, "error.log"))
-		infoSyncer = newRotateWriteSyncer(filepath.Join(settings.LogSettings.Dir, "info.log"))
+		errorSyncer, err = newRotateWriteSyncer(filepath.Join(settings.LogSettings.Dir, "error.log"))
+		if err != nil {
+			return nil, fmt.Errorf("open error log file: %w", err)
+		}
+		infoSyncer, err = newRotateWriteSyncer(filepath.Join(settings.LogSettings.Dir, "info.log"))
+		if err != nil {
+			return nil, fmt.Errorf("open info log file: %w", err)
+		}
 	} else {
 		errorSyncer, err = newPlainWriteSyncer(filepath.Join(settings.LogSettings.Dir, "error.log"))
 		if err != nil {
@@ -95,7 +101,38 @@ func NewFileCores(mode string, highPriority, lowPriority zapcore.LevelEnabler) (
 	return []zapcore.Core{errorCore, infoCore}, nil
 }
 
-func newRotateWriteSyncer(filename string) zapcore.WriteSyncer {
+// openLogFile opens filename for appending and creates it if needed. A FileMode
+// in the settings also applies to a file that exists, and whatever the umask.
+func openLogFile(filename string) (*os.File, error) {
+	perm, err := settings.LogSettings.FilePerm()
+	if err != nil {
+		return nil, err
+	}
+	f, err := os.OpenFile(filename, os.O_CREATE|os.O_WRONLY|os.O_APPEND, perm)
+	if err != nil || settings.LogSettings.FileMode == "" {
+		return f, err
+	}
+	info, err := f.Stat()
+	if err == nil && info.Mode().Perm() != perm {
+		err = f.Chmod(perm)
+	}
+	if err != nil {
+		_ = f.Close()
+		return nil, err
+	}
+	return f, nil
+}
+
+func newRotateWriteSyncer(filename string) (zapcore.WriteSyncer, error) {
+	// lumberjack creates the file as 0600 and gives each new one the mode of
+	// the one before.
+	if settings.LogSettings.FileMode != "" {
+		f, err := openLogFile(filename)
+		if err != nil {
+			return nil, err
+		}
+		_ = f.Close()
+	}
 	return zapcore.AddSync(&lumberjack.Logger{
 		Filename:   filename,
 		MaxSize:    settings.LogSettings.MaxSize,
@@ -103,11 +140,11 @@ func newRotateWriteSyncer(filename string) zapcore.WriteSyncer {
 		MaxAge:     settings.LogSettings.MaxAge,
 		LocalTime:  true,
 		Compress:   settings.LogSettings.Compress,
-	})
+	}), nil
 }
 
 func newPlainWriteSyncer(filename string) (zapcore.WriteSyncer, error) {
-	f, err := os.OpenFile(filename, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o644)
+	f, err := openLogFile(filename)
 	if err != nil {
 		return nil, err
 	}
@@ -187,7 +224,7 @@ func (w *dailyRotateWriter) rotate(now time.Time) error {
 // open creates the log file if needed and records which file it is. lumberjack
 // would create it as 0600, out of reach of log collectors.
 func (w *dailyRotateWriter) open() error {
-	f, err := os.OpenFile(w.file.Filename, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o644)
+	f, err := openLogFile(w.file.Filename)
 	if err != nil {
 		return err
 	}

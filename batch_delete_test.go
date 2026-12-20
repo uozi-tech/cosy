@@ -31,7 +31,7 @@ func TestCtx_BatchDeleteAndRecover(t *testing.T) {
 				}).BatchModify()
 		})
 		g.DELETE("/users", func(c *gin.Context) {
-			Core[User](c).BatchDestroy()
+			Core[User](c).AllowPermanentDelete().BatchDestroy()
 		})
 		g.PATCH("/users", func(c *gin.Context) {
 			Core[User](c).BatchRecover()

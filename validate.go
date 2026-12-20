@@ -1,9 +1,12 @@
 package cosy
 
 import (
+	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"reflect"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -12,7 +15,9 @@ import (
 	"github.com/go-playground/validator/v10"
 	"github.com/uozi-tech/cosy/internal/rulecheck"
 	"github.com/uozi-tech/cosy/logger"
+	"github.com/uozi-tech/cosy/model"
 	"github.com/uozi-tech/cosy/valid"
+	"gorm.io/gorm"
 )
 
 type ValidateError struct {
@@ -30,6 +35,9 @@ func NewValidateError(errors map[string]any) *ValidateError {
 		Errors:  errors,
 	}
 }
+
+// uniqueRule is the token and the reported name of the uniqueness check.
+const uniqueRule = "db_unique"
 
 var v *validator.Validate
 
@@ -62,9 +70,9 @@ func init() {
 // GetValidator returns the validator instance.
 //
 // To override one of the rule names the compiled fast path implements
-// (email, url, date, safety_text, hostname_port, min, max, oneof) use
-// RegisterValidation: registering directly on the returned instance only
-// affects rules that reach the validator fallback.
+// (email, url, date, safety_text, hostname_port, min, max, len, gt, gte, lt,
+// lte, eq, ne, oneof) use RegisterValidation: registering directly on the
+// returned instance only affects rules that reach the validator fallback.
 func GetValidator() *validator.Validate {
 	return v
 }
@@ -93,21 +101,66 @@ func abortEmptyPayload[T any](c *Ctx[T]) {
 	c.Abort()
 }
 
+// normalizeRule returns the rules of a nested object as a map[string]any,
+// whichever map type they were given in, and any other rule as it is. The map
+// is a copy: the caller may share its own between requests.
+func normalizeRule(rule any) any {
+	mapType := reflect.TypeFor[map[string]any]()
+	value := reflect.ValueOf(rule)
+	if value.Kind() != reflect.Map || !value.CanConvert(mapType) {
+		return rule
+	}
+	nested := make(map[string]any, value.Len())
+	for k, rule := range value.Convert(mapType).Interface().(map[string]any) {
+		nested[k] = normalizeRule(rule)
+	}
+	return nested
+}
+
+// cutUniqueRule takes db_unique out of a rule: it is checked by a query, the
+// validator does not know it.
+func cutUniqueRule(rule string) (rest string, unique bool) {
+	if !strings.Contains(rule, uniqueRule) {
+		return rule, false
+	}
+	tokens := strings.Split(rule, ",")
+	others := slices.DeleteFunc(slices.Clone(tokens), func(token string) bool { return token == uniqueRule })
+	return strings.Join(others, ","), len(others) < len(tokens)
+}
+
 type ValidError struct {
 	Key     string
 	Message string
 }
 
-func (c *Ctx[T]) validate() (errs gin.H) {
+func (c *Ctx[T]) bindPayload() error {
 	c.Payload = make(gin.H)
 
-	if err := bindJSONPayload(c.Context, &c.Payload); err != nil {
-		logJSONBindError(c.Context, err)
-		return gin.H{"body": err.Error()}
+	raw, err := readPayload(c.Context)
+	if err == nil {
+		err = decodePayload(raw, &c.Payload)
 	}
-	if c.Payload == nil {
+	if err != nil {
+		logJSONBindError(c.Context, err)
+	}
+	if err != nil || c.Payload == nil { // half decoded, or the body is null
 		c.Payload = make(gin.H)
 	}
+	return err
+}
+
+// abortDecodeError answers a payload that passed the rules but does not fit the
+// model: a mistake of the client, not of the server.
+func (c *Ctx[T]) abortDecodeError(err error) {
+	c.AbortWithError(WithHTTPStatus(NewError(http.StatusBadRequest, err.Error()), http.StatusBadRequest))
+}
+
+func (c *Ctx[T]) validate() (errs gin.H) {
+	if err := c.bindPayload(); err != nil {
+		return gin.H{"body": err.Error()}
+	}
+	// Only keys with a rule may leave this function (I1), whichever way it returns.
+	defer dropKeysWithoutRule(c.Payload, c.rules)
 
 	// Trim before the rules run, so required rejects a blank value and
 	// db_unique compares the value that is about to be stored.
@@ -115,7 +168,7 @@ func (c *Ctx[T]) validate() (errs gin.H) {
 
 	c.Payload["id"] = c.ID
 
-	errs = rulecheck.ValidateMap(v, c.Payload, c.rules)
+	errs = rulecheck.ValidateMap(v, c.Payload, c.rules, reflect.TypeFor[T]())
 
 	if len(errs) > 0 {
 		// logger.Debug(errs)
@@ -125,44 +178,136 @@ func (c *Ctx[T]) validate() (errs gin.H) {
 		return
 	}
 
-	if len(c.unique) > 0 {
-		conflicts, err := valid.DbUnique[T](c.Context, c.Payload, c.unique, c.columnMapping)
+	if len(c.unique) == 0 {
+		return nil
+	}
+	conflicts, err := valid.DbUnique[T](c.Context, c.Payload, c.unique, c.columnMapping)
+	if err != nil {
+		c.AbortWithError(err)
+		return nil
+	}
+	return uniqueErrors(conflicts)
+}
+
+func uniqueErrors(keys []string) gin.H {
+	errs := make(gin.H, len(keys))
+	for _, key := range keys {
+		errs[key] = uniqueRule
+	}
+	return errs
+}
+
+// validateWrite is the Validate stage of Create and Modify: the rules, and the
+// unique indexes of the model that span several columns.
+func validateWrite[T any](c *Ctx[T]) {
+	errs := c.validate()
+	if len(errs) == 0 && !c.abort {
+		conflicts, err := valid.DbUniqueTogether[T](c.Context, c.Payload, c.ID, c.columnMapping)
 		if err != nil {
 			c.AbortWithError(err)
 			return
 		}
-		if len(conflicts) > 0 {
-			// rulecheck.ValidateMap returns a nil map when everything passed
-			if errs == nil {
-				errs = make(gin.H, len(conflicts))
-			}
-			for _, v := range conflicts {
-				errs[v] = "db_unique"
-			}
-			return
+		errs = uniqueErrors(conflicts)
+	}
+	if len(errs) > 0 {
+		c.JSON(http.StatusNotAcceptable, NewValidateError(errs))
+		c.Abort()
+	}
+}
+
+// abortWriteError answers an error of the INSERT or UPDATE. Another request may
+// have taken a unique value since it was checked, and some indexes are not
+// checked before: what the database reports is answered like a failed check.
+func (c *Ctx[T]) abortWriteError(err error) {
+	if errs := c.violatedUnique(err); len(errs) > 0 {
+		c.JSON(http.StatusNotAcceptable, NewValidateError(errs))
+		c.Abort()
+		return
+	}
+	c.AbortWithError(err)
+}
+
+// violatedUnique returns the keys of the payload that belong to the violated
+// unique index, or nothing for another error.
+func (c *Ctx[T]) violatedUnique(err error) gin.H {
+	translator, ok := c.Tx.Dialector.(gorm.ErrorTranslator)
+	if !ok || !errors.Is(translator.Translate(err), gorm.ErrDuplicatedKey) {
+		return nil
+	}
+	columns := model.GetResolvedModel[T]().ViolatedIndex(err.Error())
+	errs := make(gin.H)
+	for key := range c.Payload {
+		if slices.Contains(columns, c.resolveColumn(key)) {
+			errs[key] = uniqueRule
 		}
 	}
+	return errs
+}
 
-	// Make sure that the key in c.Payload is also the key of rules (I1):
-	// drop everything else in place rather than rebuilding the map.
-	for k := range c.Payload {
-		if _, ok := c.rules[k]; !ok {
-			delete(c.Payload, k)
+// dropKeysWithoutRule removes the keys in place rather than rebuilding the map.
+// Rules for the fields of an object apply to the objects of a list as well.
+func dropKeysWithoutRule(payload, rules map[string]any) {
+	for k, value := range payload {
+		rule, ok := rules[k]
+		if !ok {
+			delete(payload, k)
+			continue
+		}
+		if nestedRules, ok := rule.(map[string]any); ok {
+			eachObject(value, func(object map[string]any) { dropKeysWithoutRule(object, nestedRules) })
 		}
 	}
+}
 
-	return
+// eachObject calls fn with value, or with each element of a list, as far as
+// they are objects.
+func eachObject(value any, fn func(object map[string]any)) {
+	switch value := value.(type) {
+	case map[string]any:
+		fn(value)
+	case []any:
+		for _, element := range value {
+			if object, ok := element.(map[string]any); ok {
+				fn(object)
+			}
+		}
+	}
+}
+
+// maxBatchIDs stays below the 65535 parameters PostgreSQL and MySQL accept in
+// one statement, with room for the values and scopes next to the ids.
+const maxBatchIDs = 65000
+
+// batchIDsTooMany is reported as the rule that was violated, like the rules
+// of other fields.
+var batchIDsTooMany = fmt.Sprintf("max=%d", maxBatchIDs)
+
+// checkBatchIDs returns the rule the ids of a batch update violate, or "". They
+// are strings or numbers, in an array or a single one.
+func checkBatchIDs(ids any) string {
+	switch ids := ids.(type) {
+	case nil, string, float64, int64, uint64, json.Number:
+		return ""
+	case []any:
+		if len(ids) > maxBatchIDs {
+			return batchIDsTooMany
+		}
+		for _, id := range ids {
+			switch id.(type) {
+			case string, float64, int64, uint64, json.Number:
+			default:
+				return "invalid"
+			}
+		}
+		return ""
+	default:
+		return "invalid"
+	}
 }
 
 func validateBatchUpdate[T any](c *Ctx[T]) (errs gin.H) {
-	c.Payload = make(gin.H)
-
-	if err := bindJSONPayload(c.Context, &c.Payload); err != nil {
-		logJSONBindError(c.Context, err)
+	if err := c.bindPayload(); err != nil {
 		return gin.H{"body": err.Error()}
-	}
-	if c.Payload == nil {
-		c.Payload = make(gin.H)
 	}
 
 	// logger.Debug(c.Payload, c.rules)
@@ -170,6 +315,9 @@ func validateBatchUpdate[T any](c *Ctx[T]) (errs gin.H) {
 	if _, ok := c.Payload["ids"]; !ok {
 		errs = gin.H{"ids": "required"}
 		return
+	}
+	if rule := checkBatchIDs(c.Payload["ids"]); rule != "" {
+		return gin.H{"ids": rule}
 	}
 
 	data, ok := c.Payload["data"].(map[string]any)
@@ -180,7 +328,7 @@ func validateBatchUpdate[T any](c *Ctx[T]) (errs gin.H) {
 
 	trimPayload(data, c.rules)
 
-	errs = rulecheck.ValidateMap(v, data, c.rules)
+	errs = rulecheck.ValidateMap(v, data, c.rules, reflect.TypeFor[T]())
 
 	if len(errs) > 0 {
 		// logger.Debug(errs)
@@ -191,11 +339,7 @@ func validateBatchUpdate[T any](c *Ctx[T]) (errs gin.H) {
 	}
 
 	// Make sure that the key in data is also the key of rules (I1)
-	for k := range data {
-		if _, ok := c.rules[k]; !ok {
-			delete(data, k)
-		}
-	}
+	dropKeysWithoutRule(data, c.rules)
 	c.Payload["data"] = data
 
 	return

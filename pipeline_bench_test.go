@@ -1,6 +1,7 @@
 package cosy
 
 import (
+	"reflect"
 	"testing"
 	"time"
 
@@ -42,8 +43,8 @@ var benchPipelineRules = gin.H{
 
 func benchPipelineParse(b *testing.B) gin.H {
 	b.Helper()
-	payload := make(gin.H)
-	if err := decodeJSON(benchPayloadBody, &payload); err != nil {
+	payload := make(map[string]any)
+	if err := decodePayload(benchPayloadBody, &payload); err != nil {
 		b.Fatal(err)
 	}
 	return payload
@@ -51,7 +52,7 @@ func benchPipelineParse(b *testing.B) gin.H {
 
 func benchPipelineValidate(b *testing.B, payload gin.H) {
 	b.Helper()
-	if errs := rulecheck.ValidateMap(v, payload, benchPipelineRules); len(errs) != 0 {
+	if errs := rulecheck.ValidateMap(v, payload, benchPipelineRules, reflect.TypeFor[benchPipelineModel]()); len(errs) != 0 {
 		b.Fatal(errs)
 	}
 }
@@ -84,8 +85,8 @@ func BenchmarkPipelineDecode(b *testing.B) {
 func BenchmarkPipelineEndToEnd(b *testing.B) {
 	b.ReportAllocs()
 	for b.Loop() {
-		payload := make(gin.H)
-		if err := decodeJSON(benchPayloadBody, &payload); err != nil {
+		payload := make(map[string]any)
+		if err := decodePayload(benchPayloadBody, &payload); err != nil {
 			b.Fatal(err)
 		}
 		benchPipelineValidate(b, payload)

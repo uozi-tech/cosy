@@ -109,7 +109,11 @@ type Model struct {
 
 func (m *Model) BeforeCreate(tx *gorm.DB) error {
 	if m.ID == "" {
-		m.ID = SonyflakeID(strconv.FormatUint(sonyflake.NextID(), 10))
+		id, err := sonyflake.NextIDWithError()
+		if err != nil {
+			return err
+		}
+		m.ID = SonyflakeID(strconv.FormatUint(id, 10))
 	}
 	return nil
 }

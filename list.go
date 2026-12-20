@@ -1,18 +1,23 @@
 package cosy
 
 import (
+	"errors"
 	"fmt"
+	"math"
 	"net/http"
 	"strings"
 
 	"github.com/elliotchance/orderedmap/v3"
 	"github.com/gin-gonic/gin"
 	"github.com/spf13/cast"
-	"github.com/uozi-tech/cosy/logger"
+	"github.com/uozi-tech/cosy/filter"
 	"github.com/uozi-tech/cosy/model"
 	"github.com/uozi-tech/cosy/settings"
 	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
 )
+
+var errInvalidFilter = WithHTTPStatus(NewError(http.StatusBadRequest, "invalid filter value"), http.StatusBadRequest)
 
 type ListService[T any] struct {
 	ctx              *Ctx[T]
@@ -30,16 +35,15 @@ type ListService[T any] struct {
 
 // GetPagingParams get paging params
 func GetPagingParams(c *gin.Context) (page, offset, pageSize int) {
-	page = cast.ToInt(c.Query("page"))
-	if page == 0 {
-		page = 1
+	page = max(cast.ToInt(c.Query("page")), 1)
+	pageSize = settings.AppSettings.PageSize
+	if requested := c.Query("page_size"); requested != "" {
+		pageSize = settings.AppSettings.EffectivePageSize(cast.ToInt(requested))
 	}
-	pageSize = cast.ToInt(settings.AppSettings.PageSize)
-	reqPageSize := c.Query("page_size")
-	if reqPageSize != "" {
-		pageSize = cast.ToInt(reqPageSize)
+	if pageSize > 0 {
+		// beyond the last page either way, but the product must not overflow
+		offset = min(page-1, math.MaxInt/pageSize) * pageSize
 	}
-	offset = (page - 1) * pageSize
 	return
 }
 
@@ -52,13 +56,11 @@ func (c *Ctx[T]) combineStdSelectorRequest() {
 	}
 
 	c.GormScope(func(tx *gorm.DB) *gorm.DB {
-		var sb strings.Builder
-		_, err := fmt.Fprintf(&sb, "%s IN ?", c.itemKey)
-		if err != nil {
-			logger.Error(err)
+		if len(StdSelectorInitID) > filter.MaxValues {
+			_ = tx.AddError(filter.ErrTooManyValues)
 			return tx
 		}
-		return tx.Where(sb.String(), StdSelectorInitID)
+		return tx.Where("? IN ?", c.ownColumn(c.itemKey), StdSelectorInitID)
 	})
 }
 
@@ -67,24 +69,17 @@ func (c *Ctx[T]) result() *gorm.DB {
 	var dbModel T
 	result := model.UseDB(c.Context)
 
-	if cast.ToBool(c.Query("trash")) {
-		tableName := c.table
-		if c.table == "" {
-			stmt := &gorm.Statement{DB: model.UseDB(c.Context)}
-			err := stmt.Parse(&dbModel)
-			if err != nil {
-				c.AbortWithError(err)
-				return nil
-			}
-			tableName = stmt.Schema.Table
-		}
-
+	if c.allowTrash && cast.ToBool(c.Query("trash")) {
+		// clause.CurrentTable resolves to the statement's table when the SQL is built (the model's table, or the
+		// table / alias given to SetTable) and is quoted by the dialect, so prefixed table names and reserved
+		// words work on every database.
+		deletedAt := clause.Column{Table: clause.CurrentTable, Name: "deleted_at"}
 		resolvedModel := model.GetResolvedModel[T]()
-		if deletedAt, ok := resolvedModel.Fields["DeletedAt"]; !ok ||
-			(deletedAt.DefaultValue == "" || deletedAt.DefaultValue == "null") {
-			result = result.Unscoped().Where(tableName + ".deleted_at IS NOT NULL")
+		if field, ok := resolvedModel.Fields["DeletedAt"]; !ok ||
+			(field.DefaultValue == "" || field.DefaultValue == "null") {
+			result = result.Unscoped().Where("? IS NOT NULL", deletedAt)
 		} else {
-			result = result.Unscoped().Where(tableName + ".deleted_at != 0")
+			result = result.Unscoped().Where("? != 0", deletedAt)
 		}
 	}
 
@@ -94,24 +89,26 @@ func (c *Ctx[T]) result() *gorm.DB {
 
 	c.combineStdSelectorRequest()
 
-	c.applyGormScopes(result)
-
-	return result
+	return c.applyGormScopes(result)
 }
 
 // resolveData resolve data
-func (c *Ctx[T]) resolveData(result *gorm.DB) (data any) {
+func (c *Ctx[T]) resolveData(result *gorm.DB) (data any, err error) {
 	// has scanner
 	if c.scan != nil {
-		return c.scan(result)
+		data = c.scan(result)
+		if err, ok := data.(error); ok {
+			return data, err
+		}
+		return data, result.Error
 	}
 
 	models := make([]*T, 0)
-	result.Find(&models)
+	err = result.Find(&models).Error
 
 	// no transformer
 	if c.transformer == nil {
-		return models
+		return models, err
 	}
 
 	// use transformer
@@ -119,47 +116,67 @@ func (c *Ctx[T]) resolveData(result *gorm.DB) (data any) {
 	for k := range models {
 		transformed = append(transformed, c.transformer(models[k]))
 	}
-	return transformed
+	return transformed, err
 }
 
-// ListAllData return list all data
+// listError makes a value that its column cannot take the mistake of the client.
+func listError(err error) error {
+	tooMany := errors.Is(err, filter.ErrTooManyValues)
+	// SQLSTATE class 22 is a data exception, e.g. ?user_id=abc in PostgreSQL
+	state, ok := errors.AsType[interface {
+		error
+		SQLState() string
+	}](err)
+	if tooMany || ok && strings.HasPrefix(state.SQLState(), "22") {
+		return fmt.Errorf("%w: %w", errInvalidFilter, err)
+	}
+	return err
+}
+
+// ListAllData return list all data. If the query fails, the error is the last
+// one in c.Errors; List responds with it.
 func (c *Ctx[T]) ListAllData() (data any) {
-	result := c.result()
-	data = c.resolveData(result)
+	data, err := c.resolveData(c.result())
+	if err != nil {
+		_ = c.Error(err)
+	}
 	return data
 }
 
-// PagingListData return paging list data
+// PagingListData return paging list data. If a query fails, the error is the last
+// one in c.Errors; PagingList responds with it.
 func (c *Ctx[T]) PagingListData() *model.DataList {
+	data, err := c.pagingListData()
+	if err != nil {
+		_ = c.Error(err)
+	}
+	return data
+}
+
+func (c *Ctx[T]) pagingListData() (*model.DataList, error) {
 	result := c.result()
 
 	scopesResult := result.Scopes(c.paginate)
 
+	var err error
 	data := &model.DataList{}
-	data.Data = c.resolveData(scopesResult)
+	data.Data, err = c.resolveData(scopesResult)
 
 	var totalRecords int64
-	delete(result.Statement.Clauses, "ORDER BY")
-	delete(result.Statement.Clauses, "LIMIT")
-	result.Count(&totalRecords)
-
-	page := cast.ToInt(c.Query("page"))
-	if page == 0 {
-		page = 1
+	if err == nil {
+		delete(result.Statement.Clauses, "ORDER BY")
+		delete(result.Statement.Clauses, "LIMIT")
+		err = result.Count(&totalRecords).Error
 	}
 
-	pageSize := settings.AppSettings.PageSize
-	if reqPageSize := c.Query("page_size"); reqPageSize != "" {
-		pageSize = cast.ToInt(reqPageSize)
-	}
-
+	page, _, pageSize := GetPagingParams(c.Context)
 	data.Pagination = model.Pagination{
 		Total:       totalRecords,
 		PerPage:     pageSize,
 		CurrentPage: page,
 		TotalPages:  model.TotalPage(totalRecords, pageSize),
 	}
-	return data
+	return data, err
 }
 
 func (c *Ctx[T]) prepareListHook(ctx *Ctx[T]) {
@@ -175,7 +192,14 @@ func (c *Ctx[T]) PagingList() {
 		SetPrepare(c.prepareListHook).
 		SetBeforeExecute(beforeExecuteHook[T]).
 		SetGormAction(func(ctx *Ctx[T]) {
-			data := c.PagingListData()
+			data, err := c.pagingListData()
+			if c.abort {
+				return // the scan function has responded
+			}
+			if err != nil {
+				ctx.AbortWithError(listError(err))
+				return
+			}
 			defaultData := model.DataList{
 				Data:       data.Data,
 				Pagination: data.Pagination,
@@ -194,10 +218,7 @@ func (c *Ctx[T]) PagingList() {
 
 // EmptyPagingList return empty list
 func (c *Ctx[T]) EmptyPagingList() {
-	pageSize := settings.AppSettings.PageSize
-	if reqPageSize := c.Query("page_size"); reqPageSize != "" {
-		pageSize = cast.ToInt(reqPageSize)
-	}
+	_, _, pageSize := GetPagingParams(c.Context)
 
 	data := &model.DataList{Data: make([]any, 0)}
 	data.Pagination.PerPage = pageSize
@@ -210,8 +231,16 @@ func (c *Ctx[T]) List() {
 		SetPrepare(c.prepareListHook).
 		SetBeforeExecute(beforeExecuteHook[T]).
 		SetGormAction(func(ctx *Ctx[T]) {
+			data, err := c.resolveData(c.result())
+			if c.abort {
+				return // the scan function has responded
+			}
+			if err != nil {
+				ctx.AbortWithError(listError(err))
+				return
+			}
 			defaultData := model.DataList{
-				Data: c.ListAllData(),
+				Data: data,
 			}
 			c.DefaultResponseData = defaultData
 			c.ResultData = defaultData

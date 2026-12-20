@@ -19,7 +19,7 @@ import (
 )
 
 // startDebugServer serves the debug routes with a monitor hub of its own.
-func startDebugServer(t *testing.T) (*MonitorHub, *httptest.Server) {
+func startDebugServer(t *testing.T, opts ...RouterOption) (*MonitorHub, *httptest.Server) {
 	t.Helper()
 	gin.SetMode(gin.TestMode)
 
@@ -28,7 +28,7 @@ func startDebugServer(t *testing.T) (*MonitorHub, *httptest.Server) {
 	hub := globalMonitorHub
 
 	engine := gin.New()
-	InitRouter(engine.Group("/"))
+	InitRouter(engine.Group("/"), opts...)
 	server := httptest.NewServer(engine)
 	t.Cleanup(func() {
 		for _, conn := range hub.GetWSConnections() {
@@ -43,7 +43,7 @@ func startDebugServer(t *testing.T) (*MonitorHub, *httptest.Server) {
 func dialDebug(t *testing.T, server *httptest.Server) *websocket.Conn {
 	t.Helper()
 	conn, _, err := websocket.Dial(t.Context(), server.URL+"/debug/ws", &websocket.DialOptions{
-		HTTPHeader: http.Header{"Origin": {"http://elsewhere.example"}, "User-Agent": {"cosy-test"}},
+		HTTPHeader: http.Header{"Origin": {server.URL}, "User-Agent": {"cosy-test"}},
 	})
 	require.NoError(t, err)
 	conn.SetReadLimit(-1)
@@ -70,6 +70,42 @@ func receive(t *testing.T, conn *websocket.Conn) WSMessage {
 	var message WSMessage
 	require.NoError(t, wsjson.Read(ctx, conn, &message))
 	return message
+}
+
+func TestWebSocket_ChecksTheOrigin(t *testing.T) {
+	const own = "own origin"
+	for name, tt := range map[string]struct {
+		patterns []string
+		origin   string
+		want     int
+	}{
+		"same origin":               {nil, own, http.StatusSwitchingProtocols},
+		"no browser":                {nil, "", http.StatusSwitchingProtocols},
+		"other site":                {nil, "https://elsewhere.example", http.StatusForbidden},
+		"opaque":                    {nil, "null", http.StatusForbidden},
+		"allowed host":              {[]string{"elsewhere.example"}, "https://elsewhere.example", http.StatusSwitchingProtocols},
+		"allowed origin":            {[]string{"https://*.example"}, "https://elsewhere.example", http.StatusSwitchingProtocols},
+		"allowed with other scheme": {[]string{"https://elsewhere.example"}, "http://elsewhere.example", http.StatusForbidden},
+		"same origin with patterns": {[]string{"elsewhere.example"}, own, http.StatusSwitchingProtocols},
+		"not the allowed one":       {[]string{"elsewhere.example"}, "https://evil.example", http.StatusForbidden},
+	} {
+		t.Run(name, func(t *testing.T) {
+			_, server := startDebugServer(t, WithOriginPatterns(tt.patterns...))
+			header := http.Header{}
+			if tt.origin == own {
+				header.Set("Origin", server.URL)
+			} else if tt.origin != "" {
+				header.Set("Origin", tt.origin)
+			}
+
+			conn, resp, err := websocket.Dial(t.Context(), server.URL+"/debug/ws", &websocket.DialOptions{HTTPHeader: header})
+			if err == nil {
+				defer conn.CloseNow()
+			}
+			require.NotNil(t, resp)
+			assert.Equal(t, tt.want, resp.StatusCode)
+		})
+	}
 }
 
 func TestWebSocket_SendsWhatTheClientSubscribedTo(t *testing.T) {
@@ -184,7 +220,7 @@ func TestWebSocket_DisconnectsASlowClient(t *testing.T) {
 	waitHandled(t, conn)
 
 	// The client stops reading: the socket buffers fill up, then the queue.
-	trace := &RequestTrace{RespBody: strings.Repeat("x", 1<<20)}
+	trace := &RequestTrace{RespBody: strings.Repeat("x", 64<<10)}
 	start := time.Now()
 	for range 2000 {
 		if len(hub.GetWSConnections()) == 0 {
@@ -300,6 +336,60 @@ func TestWebSocket_BroadcastsWhileDataChanges(t *testing.T) {
 		}
 	}
 	assert.Equal(t, map[any]int{"active": requests, "Completed": requests}, statuses)
+}
+
+// unencodable makes whoever encodes it panic.
+type unencodable struct{}
+
+func (unencodable) MarshalJSON() ([]byte, error) { panic("unencodable") }
+
+// A panic in one of these goroutines would end the whole process.
+func TestWebSocket_SurvivesAPanic(t *testing.T) {
+	closed := func(t *testing.T, conn *websocket.Conn) {
+		t.Helper()
+		ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+		defer cancel()
+		_, _, err := conn.Read(ctx)
+		assert.Error(t, err)
+		assert.NoError(t, ctx.Err(), "the connection must be closed")
+	}
+
+	t.Run("read loop", func(t *testing.T) {
+		hub, server := startDebugServer(t)
+		conn := dialDebug(t, server)
+		waitHandled(t, conn)
+		hub.statsMutex.Lock()
+		hub.stats = nil
+		hub.statsMutex.Unlock()
+
+		send(t, conn, "get_stats", nil)
+		closed(t, conn)
+		assert.Empty(t, hub.GetWSConnections())
+	})
+
+	t.Run("write loop", func(t *testing.T) {
+		hub, server := startDebugServer(t)
+		conn := dialDebug(t, server)
+		waitHandled(t, conn)
+
+		hub.GetWSConnections()[0].sendMessage(WSMessage{Type: "broken", Data: unencodable{}})
+		closed(t, conn)
+		assert.Empty(t, hub.GetWSConnections())
+	})
+
+	t.Run("broadcast", func(t *testing.T) {
+		hub, server := startDebugServer(t)
+		conn := dialDebug(t, server)
+		waitHandled(t, conn)
+
+		assert.NotPanics(t, func() {
+			hub.broadcast("broken", unencodable{}, func(*WSFilter) bool { return true })
+		})
+		waitHandled(t, conn)
+
+		hub.stats = nil
+		assert.NotPanics(t, hub.broadcastStats)
+	})
 }
 
 func TestMatchesFilters(t *testing.T) {
