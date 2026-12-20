@@ -96,8 +96,10 @@ r.POST("/secrets", logger.SkipAuditBodyMiddleware(), handler)
 
 自 v1.38.0 起，审计记录在交给 `logMapHandler` 和任何去向（调试面板、SLS、日志直写、自定义去向）之前，先把下列内容的值换成 `[REDACTED]`（URL 和表单中是编码后的 `%5BREDACTED%5D`）：
 
-- 请求头和响应头中的 `Authorization`、`Proxy-Authorization`、`Cookie`、`Set-Cookie`
-- 名称包含 `password`、`token` 或 `secret`（不区分大小写）的请求头、响应头、查询参数、表单字段和 JSON 字段。嵌套的对象和数组、JSON 字符串中的 JSON、URL 中的参数，以及超长被截断的内容也会处理；字段的值是对象或数组时整体替换
+- 请求头和响应头中的 `Authorization`、`Proxy-Authorization`、`Cookie`、`Set-Cookie`、`Sec-WebSocket-Protocol`
+- 名称包含 `password`、`passwd`、`pwd`、`token`、`secret`、`credential`、`authorization`、`api_key`、`private_key` 或 `jwt` 的请求头、响应头、查询参数、表单字段和 JSON 字段
+
+名称不区分大小写，也不区分是否带有 `-` 和 `_`，因此 `apiKey`、`X-Api-Key`、`API_KEY` 都会遮盖。嵌套的对象和数组、JSON 字符串中的 JSON、GraphQL 语句中带引号的参数、URL 中的参数，以及超长被截断的内容也会处理；字段的值是对象或数组时整体替换。
 
 可以在启动服务前扩展或替换规则：
 
@@ -106,20 +108,32 @@ rules := logger.DefaultAuditMaskRules()
 rules.Headers = append(rules.Headers, "X-Session-Id")     // 总是遮盖的请求头、响应头
 rules.Contains = append(rules.Contains, "id_number")      // 名称包含即遮盖
 rules.Exclude = append(rules.Exclude, "max_tokens")       // 完整名称，不按 Contains 遮盖
+rules.BodyTypes = append(rules.BodyTypes, "text/plain")   // 额外记录的请求体、响应体类型
 logger.SetAuditMaskRules(rules)
 
 // 不做内置脱敏，完全由 logMapHandler 处理
 logger.SetAuditMaskRules(logger.AuditMaskRules{})
 ```
 
-只按名称识别，以下内容不会遮盖，需要时在 `logMapHandler` 中处理，或用 `SkipAuditBodyMiddleware` 关闭该路由的请求体和响应体：
+### 记录哪些请求体和响应体
 
-- XML、GraphQL 语句和其他纯文本中的值
-- URL 路径中的参数，例如 `/reset/:token`
+只有能可靠脱敏的内容才会记录：JSON（包括 `application/problem+json` 这类 `+json` 类型）和 URL 编码的表单。内容与声明的类型不符时（例如声明为 JSON，实际是 YAML）不记录；没有 `Content-Type` 时，只有内容是 JSON 才记录。其他类型只记录类型和大小，例如 `[body skipped: application/xml, 2048 bytes]`。
+
+需要记录其他类型时加入 `BodyTypes`，可以写成 `text/*`。这些内容中只会遮盖 JSON 字段、带引号的参数和 `name=value`，`<password>` 这样的 XML 元素和 `password: x` 这样的 YAML 不会遮盖，请在 `logMapHandler` 中自行处理。
+
+### 不会遮盖的内容
+
+只按名称识别，以下内容不会遮盖，需要时扩展规则、在 `logMapHandler` 中处理，或用 `SkipAuditBodyMiddleware` 关闭该路由的请求体和响应体：
+
+- OAuth 授权码、签名等名称普通的参数，例如 `code`、`sig`
+- URL 路径中的内容，例如 `/reset/<token>`
+- 名称和值分开存放的列表，例如 `[{"name": "password", "value": "x"}]`
 - `session_logs`，即业务代码写入的会话日志和 SQL。SQL 的参数值见 [GORM 日志](./gorm-integration#参数值)
+- JSON 字符串里其他格式的文本，例如 XML 元素和 YAML
 
 ::: warning 从 v1.37 及更早版本升级
 - 名称里含 `token` 的普通字段也会被遮盖，例如 `max_tokens`、`token_count`。需要保留的请加入 `Exclude`
+- 纯文本、XML、HTML、GraphQL 原文等类型的请求体和响应体不再记录，需要的请加入 `BodyTypes`
 - 已在 `logMapHandler` 中自行脱敏的项目不需要改动，处理器照常运行，只是拿到的值已经遮盖。依赖原始值的处理器（例如从 `logMap["req_header"]` 里解析令牌）请改为从 `c` 读取，`c.GetHeader` 返回的仍是原值
 :::
 
@@ -174,15 +188,16 @@ func SomeHandler(c *gin.Context) {
 | `session_logs` | string | 会话期间的日志（JSON 格式） |
 | `is_websocket` | string | 是否为 WebSocket 连接 |
 
-请求体和响应体各记录前 64 KiB，没有记录的部分有标记：
+请求体和响应体各记录前 64 KiB，没有记录的部分有标记。除第一种外自 v1.38.0 起可用：
 
 | 标记 | 含义 |
 |------|------|
 | 以 ` [truncated]` 结尾 | 超过 64 KiB，后面的内容没有记录 |
-| `[body skipped: {Content-Type}]` | 请求体不是文本类型 |
-| `[body skipped: Content-Encoding {编码}]` | 内容经过压缩，无法脱敏（自 v1.38.0 起） |
-| `[body skipped: turned off for this route]` | 该路由使用了 `SkipAuditBodyMiddleware`（自 v1.38.0 起） |
-| 以 ` [handler panicked]` 结尾 | 处理请求时发生 panic（自 v1.38.0 起） |
+| `[body skipped: {类型}, {大小} bytes]` | [不记录的类型](#记录哪些请求体和响应体)；没有 `Content-Type` 时类型为 `no Content-Type` |
+| `[body skipped: malformed {类型}, {大小} bytes]` | 内容不是它声明的 JSON 或表单 |
+| `[body skipped: {类型}, Content-Encoding {编码}, {大小} bytes]` | 内容经过压缩 |
+| `[body skipped: turned off for this route]` | 该路由使用了 `SkipAuditBodyMiddleware` |
+| 以 ` [handler panicked]` 结尾 | 处理请求时发生 panic |
 
 自 v1.38.0 起，处理函数 panic 的请求也有审计记录。此时恢复中间件还没有写响应，状态码记为 `500`。
 

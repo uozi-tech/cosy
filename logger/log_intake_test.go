@@ -149,7 +149,7 @@ func emitProbes(t *testing.T) {
 	done := make(chan struct{})
 	router := gin.New()
 	router.Use(AuditMiddleware(func(*gin.Context, map[string]string) {}))
-	router.GET("/probe", func(c *gin.Context) { c.String(http.StatusOK, "probe body") })
+	router.GET("/probe", func(c *gin.Context) { c.JSON(http.StatusOK, "probe body") })
 	settleAudits(t)
 	prevReporter := GetMonitorReporter()
 	SetMonitorReporter(func(string, map[string]string) { close(done) })
@@ -280,7 +280,7 @@ func TestOnlyIntakeConfiguredSendsOnlyToIntake(t *testing.T) {
 		}
 	}
 	auditBatches, auditLines := intakeLines(batches, "intake-api")
-	if len(auditLines) != 1 || auditLines[0]["req_url"] != "/probe?x=1" || auditLines[0]["resp_body"] != "probe body" {
+	if len(auditLines) != 1 || auditLines[0]["req_url"] != "/probe?x=1" || auditLines[0]["resp_body"] != `"probe body"` {
 		t.Fatalf("audit lines: %v", auditLines)
 	}
 	if src := auditBatches[0].Source; src.Topic != "audit" || len(src.Tags) != 1 || src.Tags[0] != [2]string{"type", "audit"} {

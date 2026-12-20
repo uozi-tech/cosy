@@ -145,19 +145,20 @@ func TestAuditOfAWebSocket(t *testing.T) {
 }
 
 func TestAuditMarksWhatItLeavesOut(t *testing.T) {
-	long := strings.Repeat("中", maxAuditBodyBufferSize)
+	long := `["` + strings.Repeat("中", maxAuditBodyBufferSize)
 	_, record := auditOf(t, keepRecord, httptest.NewRequest(http.MethodPost, "/route/1", strings.NewReader(long)), echo)
 	for _, field := range []string{"req_body", "resp_body"} {
 		body, marked := strings.CutSuffix(record[field], " [truncated]")
-		if !marked || strings.Trim(body, "中") != "" {
-			t.Errorf("%s ends with %q", field, record[field][len(record[field])-20:])
+		if !marked || strings.TrimLeft(body, `["中`) != "" {
+			t.Errorf("%s ends with %q", field, tail(record[field]))
 		}
 	}
 
+	// The size is that of the whole body, read by the handler or not.
 	req := httptest.NewRequest(http.MethodPost, "/route/1", strings.NewReader("data"))
 	req.Header.Set("Content-Type", "application/octet-stream")
-	_, record = auditOf(t, keepRecord, req, echo)
-	if record["req_body"] != "[body skipped: application/octet-stream]" {
+	_, record = auditOf(t, keepRecord, req, func(c *gin.Context) { c.Status(http.StatusNoContent) })
+	if record["req_body"] != "[body skipped: application/octet-stream, 4 bytes]" {
 		t.Errorf("request body %q", record["req_body"])
 	}
 
@@ -165,6 +166,7 @@ func TestAuditMarksWhatItLeavesOut(t *testing.T) {
 	zw := gzip.NewWriter(&packed)
 	_, _ = zw.Write([]byte(`{"password":"hunter2"}`))
 	_ = zw.Close()
+	want := fmt.Sprintf("[body skipped: application/json, Content-Encoding gzip, %d bytes]", packed.Len())
 	req = httptest.NewRequest(http.MethodPost, "/route/1", &packed)
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("Content-Encoding", "gzip")
@@ -173,7 +175,7 @@ func TestAuditMarksWhatItLeavesOut(t *testing.T) {
 		echo(c)
 	})
 	for _, field := range []string{"req_body", "resp_body"} {
-		if record[field] != "[body skipped: Content-Encoding gzip]" {
+		if record[field] != want {
 			t.Errorf("%s of a compressed body: %q", field, record[field])
 		}
 	}
@@ -182,18 +184,18 @@ func TestAuditMarksWhatItLeavesOut(t *testing.T) {
 	// passes the audit is still plain.
 	_, record = auditOf(t, keepRecord, httptest.NewRequest(http.MethodGet, "/route/1", nil), func(c *gin.Context) {
 		c.Header("Content-Encoding", "gzip")
-		c.String(http.StatusOK, "plain")
+		c.JSON(http.StatusOK, "plain")
 	})
-	if record["resp_body"] != "plain" {
+	if record["resp_body"] != `"plain"` {
 		t.Errorf("plain response: %q", record["resp_body"])
 	}
 }
 
 func TestAuditCapturesWriteString(t *testing.T) {
 	_, record := auditOf(t, keepRecord, httptest.NewRequest(http.MethodGet, "/route/1", nil), func(c *gin.Context) {
-		_, _ = io.WriteString(c.Writer, "written as a string")
+		_, _ = io.WriteString(c.Writer, `{"written":"as a string"}`)
 	})
-	if record["resp_body"] != "written as a string" {
+	if record["resp_body"] != `{"written":"as a string"}` {
 		t.Errorf("response body %q", record["resp_body"])
 	}
 }

@@ -6,6 +6,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"mime"
 	"net"
@@ -108,12 +109,12 @@ func isWebSocketUpgrade(c *gin.Context) bool {
 		strings.ToLower(c.GetHeader("Upgrade")) == "websocket"
 }
 
-// limitedBuffer is an io.Writer that stores up to max bytes in memory.
-// It records whether the content was truncated due to reaching the limit.
+// limitedBuffer is an io.Writer that stores up to max bytes in memory and
+// counts the rest.
 type limitedBuffer struct {
-	buf       bytes.Buffer
-	max       int
-	truncated bool
+	buf  bytes.Buffer
+	max  int
+	size int64
 }
 
 func newLimitedBuffer(max int) *limitedBuffer {
@@ -122,17 +123,13 @@ func newLimitedBuffer(max int) *limitedBuffer {
 }
 
 func (l *limitedBuffer) Write(p []byte) (int, error) {
-	remaining := l.max - l.buf.Len()
-	if remaining <= 0 {
-		l.truncated = true
-		return len(p), nil
-	}
-	if len(p) > remaining {
-		l.truncated = true
-		_, _ = l.buf.Write(p[:remaining])
-		return len(p), nil
-	}
-	return l.buf.Write(p)
+	l.size += int64(len(p))
+	_, _ = l.buf.Write(p[:min(len(p), l.max-l.buf.Len())])
+	return len(p), nil
+}
+
+func (l *limitedBuffer) truncated() bool {
+	return l.size > int64(l.buf.Len())
 }
 
 func (l *limitedBuffer) String() string {
@@ -157,55 +154,59 @@ func (t *teeReadCloser) Close() error {
 	return t.rc.Close()
 }
 
-// shouldCaptureRequestBody decides whether to capture request body content using an allowlist.
-// Only textual media types are captured; all other types are skipped by default.
-func shouldCaptureRequestBody(contentType string) bool {
-	if contentType == "" {
-		return true
-	}
-	mediaType, _, err := mime.ParseMediaType(contentType)
-	if err != nil || mediaType == "" {
-		mediaType = strings.ToLower(strings.TrimSpace(contentType))
-	} else {
-		mediaType = strings.ToLower(mediaType)
-	}
-	if strings.HasPrefix(mediaType, "text/") {
-		return true
-	}
-	switch mediaType {
-	case "application/json",
-		"application/xml",
-		"application/x-www-form-urlencoded",
-		"application/graphql",
-		"application/problem+json":
-		return true
-	default:
-		return false
-	}
-}
-
-// auditBody is a captured body and what a record says about the rest of it.
-// The text is masked only when the record is built, the note never.
+// auditBody is a captured body, or a note in its place.
 type auditBody struct {
-	text, contentType, note string
-}
-
-func skippedBody(reason string) auditBody {
-	return auditBody{note: "[body skipped: " + reason + "]"}
+	text, contentType, encoding string
+	size                        int64
+	truncated                   bool
+	note                        string
 }
 
 func newAuditBody(buf *limitedBuffer, header http.Header) auditBody {
-	body := auditBody{text: buf.String(), contentType: header.Get("Content-Type")}
-	if buf.truncated {
-		body.text = trimCutRune(body.text)
-		body.note = " [truncated]"
+	body := auditBody{
+		text:        buf.String(),
+		contentType: header.Get("Content-Type"),
+		encoding:    header.Get("Content-Encoding"),
+		size:        buf.size,
+		truncated:   buf.truncated(),
 	}
-	// Nothing can be masked in a compressed body. The header alone does not
-	// tell: a compressing middleware outside this one sets it as well.
-	if encoding := header.Get("Content-Encoding"); encoding != "" && !utf8.ValidString(body.text) {
-		return skippedBody("Content-Encoding " + encoding)
+	if body.truncated {
+		body.text = trimCutRune(body.text)
 	}
 	return body
+}
+
+// record returns what the audit record says of the body: its masked text, or
+// its type and size if nothing could be masked in it reliably.
+func (b auditBody) record(m *auditMask) string {
+	if b.note != "" || b.size == 0 {
+		return b.note
+	}
+	mediaType, _, err := mime.ParseMediaType(b.contentType)
+	description := mediaType
+	switch {
+	case b.contentType == "":
+		description = "no Content-Type"
+	case mediaType == "":
+		return fmt.Sprintf("[body skipped: invalid Content-Type (%v), %d bytes]", err, b.size)
+	}
+
+	// The header alone does not tell whether the text is compressed: a
+	// compressing middleware outside the audit sets it as well.
+	if b.encoding != "" && !utf8.ValidString(b.text) {
+		return fmt.Sprintf("[body skipped: %s, Content-Encoding %s, %d bytes]", description, b.encoding, b.size)
+	}
+	masked, ok := m.body(b.text, mediaType)
+	if !ok {
+		if isMaskable(mediaType) {
+			description = "malformed " + description
+		}
+		return fmt.Sprintf("[body skipped: %s, %d bytes]", description, b.size)
+	}
+	if b.truncated {
+		masked += " [truncated]"
+	}
+	return masked
 }
 
 // trimCutRune removes a character the size limit has cut in half.
@@ -219,10 +220,6 @@ func trimCutRune(s string) string {
 		}
 	}
 	return s
-}
-
-func (b auditBody) masked(m *auditMask) string {
-	return m.body(b.text, b.contentType) + b.note
 }
 
 // SkipAuditMiddleware marks the request to skip audit logging
@@ -262,9 +259,7 @@ func AuditMiddleware(logMapHandler func(*gin.Context, map[string]string)) gin.Ha
 		// Avoid loading the entire body into memory: capture what the handler
 		// reads, up to a limit.
 		reqBodyBuf := newLimitedBuffer(maxAuditBodyBufferSize)
-		reqContentType := c.GetHeader("Content-Type")
-		captureBody := shouldCaptureRequestBody(reqContentType)
-		if captureBody && c.Request.Body != nil {
+		if c.Request.Body != nil {
 			c.Request.Body = newTeeReadCloser(c.Request.Body, reqBodyBuf)
 		}
 
@@ -303,19 +298,14 @@ func AuditMiddleware(logMapHandler func(*gin.Context, map[string]string)) gin.Ha
 			snapshot.Request.Header = reqHeader
 
 			reqBody := newAuditBody(reqBodyBuf, reqHeader)
-			if !captureBody {
-				reqBody = skippedBody(reqContentType)
-			}
+			reqBody.size = max(reqBody.size, c.Request.ContentLength)
 			respBody := newAuditBody(writer.body, respHeader)
 			if writer.hijacked {
 				respBody = auditBody{note: "[WebSocket Connection Established]"}
 			}
 			if c.GetBool(CosySkipAuditBodyKey) {
-				reqBody = skippedBody("turned off for this route")
+				reqBody = auditBody{note: "[body skipped: turned off for this route]"}
 				respBody = reqBody
-			}
-			if panicked {
-				respBody.note += " [handler panicked]"
 			}
 			latency := time.Since(startTime).String()
 
@@ -333,6 +323,10 @@ func AuditMiddleware(logMapHandler func(*gin.Context, map[string]string)) gin.Ha
 					sessionLogs, _ = json.Marshal(logs.(*LogBuffer).Snapshot())
 				}
 				mask := currentAuditMask.Load()
+				respBodyRecord := respBody.record(mask)
+				if panicked {
+					respBodyRecord += " [handler panicked]"
+				}
 				sendAudit(snapshot, logMapHandler, map[string]string{
 					FieldRequestID:     requestId,
 					FieldCorrelationID: requestId,
@@ -340,10 +334,10 @@ func AuditMiddleware(logMapHandler func(*gin.Context, map[string]string)) gin.Ha
 					"req_url":          mask.url(reqURL),
 					"req_method":       reqMethod,
 					"req_header":       mask.header(reqHeader),
-					"req_body":         reqBody.masked(mask),
+					"req_body":         reqBody.record(mask),
 					"resp_header":      mask.header(respHeader),
 					"resp_status_code": cast.ToString(status),
-					"resp_body":        respBody.masked(mask),
+					"resp_body":        respBodyRecord,
 					"latency":          latency,
 					"session_logs":     string(sessionLogs),
 					"is_websocket":     cast.ToString(isWebSocket),
