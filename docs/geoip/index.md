@@ -115,7 +115,28 @@ func ParseIP(input string) string
   - 如果IP无效或解析失败，返回 "Unknown"
   - 如果IP有效但数据库中无对应的国家信息，返回空字符串 ""
 
-**支持的 IP 格式**
+### Load
+
+提前加载数据库。自 `v1.38.0` 起提供。
+
+```go
+func Load() error
+```
+
+自 `v1.38.0` 起，数据库在第一次调用 `ParseIP` 时才解压和加载，只引入 `geoip` 包不再占用启动时间和内存。第一次调用因此需要约 300 ms；不希望由某个请求承担这段时间时，可以在启动阶段调用 `Load`：
+
+```go
+cosy.RegisterInitFunc(func() {
+    if err := geoip.Load(); err != nil {
+        logger.Error(err)
+    }
+})
+```
+
+此前数据库无法加载时进程会在启动时退出；现在 `Load` 返回错误，`ParseIP` 记录错误日志并返回 "Unknown"。
+
+### 支持的 IP 格式
+
 - IPv4: `192.168.1.1`
 - IPv6: `2001:db8::1`
 
@@ -138,23 +159,28 @@ func ParseIP(input string) string
 
 - **精度**: 国家级别
 - **覆盖范围**: 全球 IPv4 和 IPv6 地址
-- **许可证**: [Creative Commons Attribution-ShareAlike 4.0 International License](https://creativecommons.org/licenses/by-sa/4.0/)
+- **数据构建时间**: 2025-08-15
+- **许可证**: [GeoLite End User License Agreement](https://www.maxmind.com/en/geolite2/eula)
+
+::: warning
+许可协议要求在产品中注明数据来自 MaxMind，并在新版数据发布后 30 天内停用旧版数据。内置的数据可能已经超过这个期限，对数据的时效性或许可有要求的项目，请使用自己的 MaxMind 账号获取最新数据。
+:::
 
 ### 数据库文件
 
-数据库文件 `GeoLite2-Country.mmdb` 通过 Go 的 `embed` 功能嵌入到编译后的二进制文件中，无需额外的文件部署。
+数据库文件 `GeoLite2-Country.mmdb.xz` 通过 Go 的 `embed` 功能嵌入到编译后的二进制文件中，无需额外的文件部署。
 
 ## 性能特点
 
 ### 内存使用
 
-- 数据库文件大小: ~6MB
-- 启动时一次性加载到内存
+- 数据库文件大小: ~7MB（以 xz 压缩后约 2.4MB 嵌入二进制文件）
+- 第一次使用时一次性加载到内存，加载过程中会临时分配约 75MB
 - 查询时无额外内存分配
 
 ### 查询性能
 
-- 单次查询时间: < 1ms
+- 单次查询时间: < 1ms（第一次查询除外）
 - 支持高并发查询
 - 无外部依赖，无网络延迟
 
@@ -238,6 +264,7 @@ r.Use(geoBasedAuth([]string{"CN", "US", "JP"}))
 - 数据库文件随模块版本更新
 - 如需最新的地理位置数据，请关注模块版本更新
 - 生产环境建议定期更新依赖版本
+- 更新内置数据需要 MaxMind 账号和 License Key：下载 GeoLite2-Country 的 `.mmdb` 文件，执行 `xz -9 GeoLite2-Country.mmdb`，替换 `geoip/GeoLite2-Country.mmdb.xz`，并修改本页的数据构建时间
 
 ## 故障排除
 
