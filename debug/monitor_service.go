@@ -82,7 +82,8 @@ func (mh *MonitorHub) UpdateGoroutine(goroutineID string, updates map[string]any
 		enhanced.LastHeartbeat = time.Now().Unix()
 
 		// If goroutine is completed, move to history records
-		if enhanced.Status == "Completed" || enhanced.Status == "Failed" {
+		switch enhanced.Status {
+		case "Completed", "Failed", "completed", "failed":
 			mh.activeGoroutines.Delete(goroutineID)
 			mh.historyGoroutines.Add(enhanced)
 		}

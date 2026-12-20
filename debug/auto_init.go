@@ -9,10 +9,14 @@ var (
 	autoInited   bool
 )
 
-// AutoInit automatically initializes debug system
-// This will be called when debug package is imported
+// AutoInit initializes the debug system with the default configuration, unless
+// InitDebugSystem has been called before
+// This will be called when the debug routes are registered
 func AutoInit() {
 	autoInitOnce.Do(func() {
+		if IsMonitoringEnabled() {
+			return
+		}
 		if err := InitDebugSystem(GetDefaultMonitorConfig()); err == nil {
 			autoInited = true
 		}
@@ -22,9 +26,4 @@ func AutoInit() {
 // IsAutoInited returns whether auto initialization was successful
 func IsAutoInited() bool {
 	return autoInited
-}
-
-func init() {
-	// Auto-initialize when package is imported
-	AutoInit()
 }

@@ -6,9 +6,48 @@ import (
 	"github.com/uozi-tech/cosy/logger"
 )
 
-// InitRouter registers debug handlers to the specified router group
+// RouterOption changes what InitRouter registers
+type RouterOption func(*routerOptions)
+
+type routerOptions struct {
+	releaseMode    bool
+	originPatterns []string
+}
+
+// WithReleaseMode registers the debug routes in release mode as well. They show
+// recorded requests with their headers and bodies, stacks and pprof profiles,
+// so the group has to authenticate its callers.
+func WithReleaseMode() RouterOption {
+	return func(o *routerOptions) {
+		o.releaseMode = true
+	}
+}
+
+// WithOriginPatterns lets pages of other origins connect to the WebSocket, for
+// example "admin.example.com" or "https://*.example.com". The syntax is the one
+// of websocket.AcceptOptions.OriginPatterns. The own origin is always allowed.
+func WithOriginPatterns(patterns ...string) RouterOption {
+	return func(o *routerOptions) {
+		o.originPatterns = append(o.originPatterns, patterns...)
+	}
+}
+
+// InitRouter registers debug handlers to the specified router group and starts
+// collecting the data they show. In release mode it does neither, unless
+// WithReleaseMode is given.
 // Business layer can add custom authentication middleware before registration
-func InitRouter(group *gin.RouterGroup) {
+func InitRouter(group *gin.RouterGroup, opts ...RouterOption) {
+	var options routerOptions
+	for _, opt := range opts {
+		opt(&options)
+	}
+	if gin.Mode() == gin.ReleaseMode && !options.releaseMode {
+		logger.Info("Debug routes are off in release mode, use debug.WithReleaseMode() to register them")
+		return
+	}
+
+	AutoInit()
+
 	g := group.Group("/debug", logger.SkipAuditMiddleware()) // Skip audit logging for all debug routes
 	{
 		// === API Endpoints ===
@@ -32,7 +71,9 @@ func InitRouter(group *gin.RouterGroup) {
 		g.POST("/requests/search", handleRequestSearch)
 
 		// Real-time monitoring
-		g.GET("/ws", HandleWebSocket)
+		g.GET("/ws", func(c *gin.Context) {
+			serveWebSocket(c, options.originPatterns)
+		})
 		g.GET("/stats", handleMonitorStats)
 		g.GET("/connections", handleWSConnections)
 

@@ -329,7 +329,7 @@
         body = {
           goroutine_stats: { active_count: 4, total_count: 48 },
           request_stats: { total_requests: requests.length, success_rate: 80.0 },
-          system_stats: { memory_usage: systemInfo.memory.alloc, cpu_usage: 12.5, uptime: now - startupTime }
+          system_stats: { memory_usage: systemInfo.memory.alloc, uptime: now - startupTime }
         };
         break;
       case 'goroutines':
@@ -400,21 +400,20 @@
         data: {
           goroutine_stats: { active_count: 4, total_count: 48, completed_count: 3, failed_count: 1 },
           request_stats: { total_requests: requests.length, active_requests: 0, success_rate: 80.0 },
-          system_stats: { memory_usage: systemInfo.memory.alloc, cpu_usage: 12.5, uptime: now - startupTime },
+          system_stats: { memory_usage: systemInfo.memory.alloc, uptime: now - startupTime },
           ws_connections: 1
         }
       });
 
       self._timers.push(setInterval(function () {
         var n = Math.floor(Date.now() / 1000);
-        var cpuJitter = 8 + Math.random() * 15;
         var memJitter = systemInfo.memory.alloc + Math.floor((Math.random() - 0.5) * 2000000);
         pushMsg({
           type: 'stats_update',
           data: {
             goroutine_stats: { active_count: 3 + Math.floor(Math.random() * 3), total_count: 48 },
             request_stats: { total_requests: requests.length, success_rate: 75 + Math.random() * 20 },
-            system_stats: { memory_usage: memJitter, cpu_usage: cpuJitter, uptime: n - startupTime },
+            system_stats: { memory_usage: memJitter, uptime: n - startupTime },
             ws_connections: 1
           }
         });

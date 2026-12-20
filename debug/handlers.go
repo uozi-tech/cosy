@@ -6,7 +6,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"log"
-	"mime"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -747,6 +746,25 @@ func handleSystemInfo(c *gin.Context) {
 	c.JSON(http.StatusOK, response)
 }
 
+// enhanceGoroutineTraces converts traces for consistency between the endpoints
+func enhanceGoroutineTraces(traces []*kernel.GoroutineTrace) []*EnhancedGoroutineTrace {
+	enhanced := make([]*EnhancedGoroutineTrace, len(traces))
+	for i, trace := range traces {
+		enhanced[i] = &EnhancedGoroutineTrace{
+			GoroutineTrace: trace,
+			LastHeartbeat:  time.Now().Unix(),
+		}
+	}
+	return enhanced
+}
+
+// activeGoroutines lists the registered goroutines and those of the runtime.
+// The latter are looked up each time: nothing tells when one of them ends, so
+// they must not be kept in the hub.
+func activeGoroutines(hub *MonitorHub) []*EnhancedGoroutineTrace {
+	return append(hub.GetActiveGoroutines(), enhanceGoroutineTraces(parseRuntimeGoroutines())...)
+}
+
 func handleGoroutines(c *gin.Context) {
 	// Parse query parameters
 	var query struct {
@@ -763,19 +781,7 @@ func handleGoroutines(c *gin.Context) {
 		traces = kernel.GetActiveGoroutineTraces()
 
 		// Always add runtime goroutines for complete view (they are also active)
-		runtimeTraces := parseRuntimeGoroutines()
-		traces = append(traces, runtimeTraces...)
-
-		// Store runtime goroutines in MonitorHub for consistent access
-		if hub := GetMonitorHub(); hub != nil {
-			for _, trace := range runtimeTraces {
-				enhanced := &EnhancedGoroutineTrace{
-					GoroutineTrace: trace,
-					LastHeartbeat:  time.Now().Unix(),
-				}
-				hub.activeGoroutines.Store(trace.ID, enhanced)
-			}
-		}
+		traces = append(traces, parseRuntimeGoroutines()...)
 	case "history":
 		// Only return kernel-managed history (runtime goroutines don't have history)
 		traces = kernel.GetHistoryGoroutineTraces()
@@ -784,30 +790,10 @@ func handleGoroutines(c *gin.Context) {
 		traces = kernel.GetAllGoroutineTraces()
 
 		// Always add runtime goroutines for complete view
-		runtimeTraces := parseRuntimeGoroutines()
-		traces = append(traces, runtimeTraces...)
-
-		// Store runtime goroutines in MonitorHub for consistent access
-		if hub := GetMonitorHub(); hub != nil {
-			for _, trace := range runtimeTraces {
-				enhanced := &EnhancedGoroutineTrace{
-					GoroutineTrace: trace,
-					LastHeartbeat:  time.Now().Unix(),
-				}
-				hub.activeGoroutines.Store(trace.ID, enhanced)
-			}
-		}
+		traces = append(traces, parseRuntimeGoroutines()...)
 	}
 
-	// Convert to enhanced goroutine traces for consistency with other endpoints
-	enhancedTraces := make([]*EnhancedGoroutineTrace, len(traces))
-	for i, trace := range traces {
-		enhancedTraces[i] = &EnhancedGoroutineTrace{
-			GoroutineTrace: trace,
-			LastHeartbeat:  time.Now().Unix(),
-		}
-	}
-
+	enhancedTraces := enhanceGoroutineTraces(traces)
 	response := GoroutineListResponse{
 		Data:  enhancedTraces,
 		Total: len(enhancedTraces),
@@ -836,8 +822,15 @@ func handleGoroutineDetail(c *gin.Context) {
 		}
 	}
 
-	// If runtime goroutine not found in MonitorHub, return friendly message
 	if strings.HasPrefix(id, "runtime-") {
+		for _, trace := range enhanceGoroutineTraces(parseRuntimeGoroutines()) {
+			if trace.ID == id {
+				c.JSON(http.StatusOK, trace)
+				return
+			}
+		}
+
+		// The goroutine has ended, return friendly message
 		placeholderTrace := &EnhancedGoroutineTrace{
 			GoroutineTrace: &kernel.GoroutineTrace{
 				ID:        id,
@@ -919,7 +912,7 @@ func handleActiveGoroutines(c *gin.Context) {
 		return
 	}
 
-	traces := hub.GetActiveGoroutines()
+	traces := activeGoroutines(hub)
 	response := GoroutineListResponse{
 		Data:  traces,
 		Total: len(traces),
@@ -1326,7 +1319,7 @@ func handleUnifiedMonitor(c *gin.Context) {
 
 	if query.IncludeGoroutines {
 		if hub != nil {
-			response.ActiveGoroutines = hub.GetActiveGoroutines()
+			response.ActiveGoroutines = activeGoroutines(hub)
 			response.ActiveGoroutinesTotal = len(response.ActiveGoroutines)
 			response.RecentGoroutines = hub.GetHistoryGoroutines(query.Limit)
 			response.RecentGoroutinesTotal = len(response.RecentGoroutines)
@@ -1355,8 +1348,27 @@ func handleUnifiedMonitor(c *gin.Context) {
 	c.JSON(http.StatusOK, response)
 }
 
+// The scripts of the UI are all files, so an inline one can only come from the
+// recorded data it shows. The UI does use inline styles.
+const staticContentSecurityPolicy = "script-src 'self'; object-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'self'"
+
+// Fixed instead of looked up in the MIME table of the system: with nosniff a
+// browser refuses a script or stylesheet of another type.
+var staticContentTypes = map[string]string{
+	".html":  "text/html; charset=utf-8",
+	".css":   "text/css; charset=utf-8",
+	".js":    "text/javascript; charset=utf-8",
+	".svg":   "image/svg+xml",
+	".woff":  "font/woff",
+	".woff2": "font/woff2",
+}
+
 // handleStaticFiles serves static files from the embedded filesystem
 func handleStaticFiles(c *gin.Context) {
+	c.Header("Content-Security-Policy", staticContentSecurityPolicy)
+	c.Header("X-Content-Type-Options", "nosniff")
+	c.Header("X-Frame-Options", "SAMEORIGIN")
+
 	filePath := c.Param("filepath")
 
 	// Remove leading slash
@@ -1384,26 +1396,11 @@ func handleStaticFiles(c *gin.Context) {
 		return
 	}
 
-	// Determine MIME type
-	contentType := mime.TypeByExtension(filepath.Ext(filePath))
+	contentType := staticContentTypes[filepath.Ext(filePath)]
 	if contentType == "" {
-		// Default fallback for common types
-		switch filepath.Ext(filePath) {
-		case ".js":
-			contentType = "application/javascript; charset=utf-8"
-		case ".css":
-			contentType = "text/css; charset=utf-8"
-		case ".html":
-			contentType = "text/html; charset=utf-8"
-		case ".json":
-			contentType = "application/json; charset=utf-8"
-		default:
-			contentType = "application/octet-stream"
-		}
+		contentType = "application/octet-stream"
 	}
 
-	// Set proper headers
-	c.Header("Content-Type", contentType)
 	c.Header("Cache-Control", "no-cache, no-store, must-revalidate")
 	c.Header("Pragma", "no-cache")
 	c.Header("Expires", "0")
