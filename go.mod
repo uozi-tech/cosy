@@ -32,7 +32,8 @@ require (
 	github.com/uozi-tech/cosy-driver-postgres v0.2.3
 	github.com/uozi-tech/cosy-driver-sqlite v0.2.2
 	go.uber.org/zap v1.28.0
-	go.yaml.in/yaml/v3 v3.0.6
+	go.yaml.in/yaml/v3 v3.0.5
+	go.yaml.in/yaml/v4 v4.0.0
 	gopkg.in/ini.v1 v1.68.0
 	gopkg.in/natefinch/lumberjack.v2 v2.2.1
 	gorm.io/driver/sqlite v1.6.0
