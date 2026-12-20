@@ -7,14 +7,13 @@ on:
       - requested
       - completed
 
+permissions: {}
+
 jobs:
   notify:
     runs-on: ubuntu-latest
 
     steps:
-      - name: Checkout code
-        uses: actions/checkout@v7
-
       - name: Get Commit/PR Info
         id: info
         run: |
@@ -38,7 +37,7 @@ jobs:
           fi
 
       - name: Send WeCom Bot Notification
-        uses: amazing-actions/wecom-bot-notify@main
+        uses: amazing-actions/wecom-bot-notify@acbdc279b3e9d73e5ebb1f14dbc5792afc6b6687 # v1.1.0
         with:
           type: markdown
           key: ${{ secrets.WECOM_COSY_BOT_KEY }}
