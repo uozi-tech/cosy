@@ -4,7 +4,6 @@ import (
 	"errors"
 	"fmt"
 	"reflect"
-	"strings"
 
 	"github.com/go-playground/validator/v10"
 	"github.com/uozi-tech/cosy/internal/structcodec"
@@ -27,7 +26,12 @@ func ValidateMap(validate *validator.Validate, data map[string]any, rules map[st
 	for field, rawRule := range rules {
 		switch rule := rawRule.(type) {
 		case map[string]any:
-			if failure := validateNested(validate, data[field], rule, fields.Type(field)); failure != nil {
+			fieldType, others := fields.Types(field)
+			failure := validateNested(validate, data[field], rule, fieldType)
+			for i := 0; i < len(others) && failure == nil; i++ {
+				failure = validateNested(validate, data[field], rule, others[i])
+			}
+			if failure != nil {
 				fail(field, failure)
 			}
 		case string:
@@ -38,10 +42,14 @@ func ValidateMap(validate *validator.Validate, data map[string]any, rules map[st
 			}
 			value := data[field]
 			var fieldType reflect.Type
+			var others []reflect.Type
 			if compiled.typed && value != nil {
-				fieldType = fields.Type(field)
+				fieldType, others = fields.Types(field)
 			}
 			result := evaluate(validate, compiled.checks, value, fieldType)
+			for i := 0; i < len(others) && result == checkPass; i++ {
+				result = evaluate(validate, compiled.checks, value, others[i])
+			}
 			if result == checkUnsupported {
 				result = runFallback(validate, value, rule)
 			}
@@ -127,41 +135,82 @@ func evaluate(validate *validator.Validate, checks []check, value any, target re
 	return checkPass
 }
 
-// diveRule holds the rule of the elements of a collection. Elements of a []any
-// and of a map[string]any are interface-wrapped from validator's point of view,
-// so they use the nullable check set (required fails only on nil, omitempty
-// skips only nil); []string elements keep zero-value semantics.
+// diveRule holds the rules of the elements of a collection, and of the keys of
+// a map. Elements of a []any and of a map[string]any are interface-wrapped from
+// validator's point of view, so they use the nullable check set (required fails
+// only on nil, omitempty skips only nil); []string elements keep zero-value
+// semantics.
 type diveRule struct {
 	checks, nullableChecks []check
 	rule                   string
+
+	hasKeys   bool
+	keyChecks []check
+	keyRule   string
 }
 
 func (dive *diveRule) evaluate(validate *validator.Validate, value any, target reflect.Type) checkResult {
-	element := structcodec.ElementType(target)
-	result := checkPass
+	kind, keyType, elementType := structcodec.Container(target)
 	switch values := value.(type) {
 	case []any:
-		for i := 0; i < len(values) && result == checkPass; i++ {
-			result = evaluate(validate, dive.nullableChecks, values[i], element)
+		if kind == reflect.Map {
+			// The decoder merges a list of objects into one map
+			for _, object := range values {
+				if result := dive.evaluate(validate, object, target); result != checkPass {
+					return result
+				}
+			}
+			return checkPass
 		}
-	case []string:
-		for i := 0; i < len(values) && result == checkPass; i++ {
-			result = evaluate(validate, dive.checks, values[i], element)
-		}
-	case map[string]any:
-		if strings.HasPrefix(dive.rule, "keys,") {
+		if dive.hasKeys {
 			return checkUnsupported
 		}
-		for _, value := range values {
-			if result = evaluate(validate, dive.nullableChecks, value, element); result != checkPass {
-				break
+		for _, element := range values {
+			if result := dive.evaluateElement(validate, element, elementType); result != checkPass {
+				return result
+			}
+		}
+	case []string:
+		if dive.hasKeys {
+			return checkUnsupported
+		}
+		for _, element := range values {
+			if result := evaluate(validate, dive.checks, element, elementType); result != checkPass {
+				return result
+			}
+		}
+	case map[string]any:
+		if kind == reflect.Slice || kind == reflect.Array {
+			// The decoder makes a list of one out of an object, if it is not empty
+			if len(values) == 0 {
+				return checkPass
+			}
+			return dive.evaluate(validate, []any{values}, target)
+		}
+		for key, element := range values {
+			result := evaluate(validate, dive.keyChecks, key, keyType)
+			if result == checkUnsupported {
+				result = runFallback(validate, key, dive.keyRule)
+			}
+			if result == checkPass {
+				result = dive.evaluateElement(validate, element, elementType)
+			}
+			if result != checkPass {
+				return result
 			}
 		}
 	default:
 		return checkUnsupported
 	}
+	return checkPass
+}
+
+// evaluateElement leaves to validator only the one element that it has to
+// judge: the others are to be judged as they are stored.
+func (dive *diveRule) evaluateElement(validate *validator.Validate, element any, target reflect.Type) checkResult {
+	result := evaluate(validate, dive.nullableChecks, element, target)
 	if result == checkUnsupported {
-		return runFallback(validate, value, "dive,"+dive.rule)
+		return runFallback(validate, []any{sentValue(element)}, "dive,"+dive.rule)
 	}
 	return result
 }
