@@ -10,6 +10,8 @@ import (
 
 func TestRedis(t *testing.T) {
 	settings.Init("../app.ini")
+	// the fixed keys below must not meet those of a concurrent run
+	settings.RedisSettings.Prefix = generateRandomKey(10)
 	Init()
 
 	err := Set("test", "test", 10*time.Second)
@@ -78,25 +80,28 @@ func TestRedis(t *testing.T) {
 	v, _ = Get("test")
 	assert.Equal(t, "test", v)
 
-	err = SetNx("test1", "test1", 10*time.Second)
+	key := generateRandomKey(10)
+	set, err := SetNx(key, "test1", 10*time.Second)
 	if err != nil {
 		t.Error(err)
 	}
-	v, _ = Get("test1")
+	assert.True(t, set)
+	v, _ = Get(key)
 	assert.Equal(t, "test1", v)
 
-	err = SetNx("test1", "test2", 10*time.Second)
+	set, err = SetNx(key, "test2", 10*time.Second)
 	if err != nil {
 		t.Error(err)
 	}
-	v, _ = Get("test1")
+	assert.False(t, set, "the key exists")
+	v, _ = Get(key)
 	assert.Equal(t, "test1", v)
 
 	err = Set("test_do", "test_do", 10*time.Second)
 	if err != nil {
 		t.Error(err)
 	}
-	actual, err := Do("get", "cosy:test_do")
+	actual, err := Do("get", buildKey("test_do"))
 	if err != nil {
 		t.Error(err)
 	}
@@ -106,6 +111,8 @@ func TestRedis(t *testing.T) {
 func TestEval(t *testing.T) {
 	settings.Init("../app.ini")
 	Init()
+	key := generateRandomKey(10)
+	defer func() { assert.NoError(t, rdb.Del(ctx, key).Err()) }()
 	// Define test cases
 	tests := []struct {
 		name           string
@@ -129,7 +136,7 @@ func TestEval(t *testing.T) {
 			name:           "Test with valid script and keys",
 			script:         "return redis.call('SET', KEYS[1], ARGV[1])",
 			numKeys:        1,
-			keys:           []string{"key1"},
+			keys:           []string{key},
 			args:           []any{1},
 			expectedResult: "OK",
 			expectedError:  nil,
@@ -138,7 +145,7 @@ func TestEval(t *testing.T) {
 			name:           "Test with valid script and args",
 			script:         "return redis.call('INCRBY', KEYS[1], ARGV[1])",
 			numKeys:        1,
-			keys:           []string{"key1"},
+			keys:           []string{key},
 			args:           []any{10},
 			expectedResult: int64(11),
 			expectedError:  nil,

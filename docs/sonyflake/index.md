@@ -27,12 +27,20 @@ StartTime = 2023-03-23T00:00:00Z
 MachineID = 1
 ```
 
+如果没有配置 MachineID，并且主机没有内网 IPv4 地址（例如只有 IPv6 的主机），则无法得到 MachineID。自 `v1.38.0` 起，`sonyflake.Init()` 在这种情况下只记录一条警告，不再结束进程，因此不使用 Sonyflake 的项目可以在这类主机上启动；使用 Sonyflake 的项目必须配置 MachineID，否则取不到 ID。StartTime 晚于当前时间、MachineID 大于 65535 属于配置错误，启动时仍会直接退出。
+
 ## 获取 ID
 ```go
+// 出错时记录错误日志并返回 0
 func NextID() uint64
+
+// 自 v1.38.0 起提供，出错时返回 0 和错误原因
+func NextIDWithError() (uint64, error)
 ```
 
-如果使用 Cosy 项目级简化，则无需手动执行 `sonyflake.Init()` 进行初始化。
+ID 用作主键或业务单号时，建议使用 `NextIDWithError` 并处理错误，避免把 `0` 写入数据库。
+
+自 `v1.38.0` 起，首次获取 ID 时会自动初始化，`sonyflake.Init()` 不再是必需的；修改设置之后可以再次调用它使新设置生效。
 
 ```go
 package main
@@ -43,9 +51,11 @@ import (
 )
 
 func main() {
-	sonyflake.Init()
-
-	log.Println(sonyflake.NextID())
+	id, err := sonyflake.NextIDWithError()
+	if err != nil {
+		log.Fatal(err)
+	}
+	log.Println(id)
 }
 ```
 

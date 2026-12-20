@@ -3,10 +3,14 @@ package queue
 import (
 	"context"
 	"encoding/json"
+	"errors"
+	"strings"
 	"sync"
 	"time"
 
 	"github.com/bsm/redislock"
+	goredis "github.com/redis/go-redis/v9"
+	"github.com/uozi-tech/cosy/logger"
 	"github.com/uozi-tech/cosy/redis"
 )
 
@@ -19,6 +23,14 @@ const (
 	LeftToRight Direction = iota
 	RightToLeft
 )
+
+// MaxAttempts is how often a message is taken from the queue without success
+// before it is moved to the dead letters.
+const MaxAttempts = 5
+
+// retryBackoff is how long a subscription waits after the first failed attempt
+// to decode a message. It doubles with every further one.
+var retryBackoff = time.Second
 
 type Queue[T any] struct {
 	name      string
@@ -44,22 +56,55 @@ func New[T any](name string, direction Direction) *Queue[T] {
 
 // produce is a function to send data string to the queue
 func (q *Queue[T]) produce(dataStr string) (err error) {
-	if q.direction == LeftToRight {
-		err = redis.LPush(q.listName, dataStr)
-		if err != nil {
-			return err
-		}
-	} else {
-		err = redis.RPush(q.listName, dataStr)
-		if err != nil {
-			return err
-		}
+	if err = q.enqueue(dataStr); err != nil {
+		return err
 	}
 
 	// Publish notification that new data is available
-	redis.Publish("queue_notify:"+q.listName, "new_task")
+	_ = q.notify()
 
 	return nil
+}
+
+// notify wakes the subscriptions of all consumers
+func (q *Queue[T]) notify() error {
+	return redis.Publish("queue_notify:"+q.listName, "new_task")
+}
+
+// enqueue adds a message behind all others
+func (q *Queue[T]) enqueue(dataStr string) error {
+	if q.direction == LeftToRight {
+		return redis.LPush(q.listName, dataStr)
+	}
+	return redis.RPush(q.listName, dataStr)
+}
+
+// putBack returns a message to where consume took it from
+func (q *Queue[T]) putBack(dataStr string) error {
+	if q.direction == LeftToRight {
+		return redis.RPush(q.listName, dataStr)
+	}
+	return redis.LPush(q.listName, dataStr)
+}
+
+// reject handles a message that could not be decoded. It goes to the end of the
+// queue, as another consumer may be able to decode it, and after MaxAttempts to
+// the dead letters. The result is the number of attempts made so far.
+//
+// They are counted by the spaces behind the JSON. This way the count travels
+// with the message, and consumers of any version read it like the original.
+func (q *Queue[T]) reject(dataStr string, cause error) (attempts int, err error) {
+	payload := strings.TrimRight(dataStr, " ")
+	attempts = len(dataStr) - len(payload) + 1
+	if attempts < MaxAttempts {
+		return attempts, q.enqueue(dataStr + " ")
+	}
+	logger.Errorf("queue %s: message moved to the dead letters after %d attempts: %v", q.listName, attempts, cause)
+	return attempts, redis.RPush(q.deadListName(), payload)
+}
+
+func (q *Queue[T]) deadListName() string {
+	return q.listName + "__dead"
 }
 
 // consume retrieves and removes the first element from the queue based on the specified direction.
@@ -131,7 +176,9 @@ func (q *Queue[T]) Produce(data *T) error {
 	return q.produce(string(bytes))
 }
 
-// Consume receive data from the queue with retry mechanism
+// Consume receive data from the queue with retry mechanism: a message that
+// cannot be decoded returns an error and stays in the queue, up to MaxAttempts
+// times. See DeadLetters for what happens then.
 func (q *Queue[T]) Consume(data *T) error {
 	dataStr, err := q.consume()
 	if err != nil {
@@ -140,11 +187,46 @@ func (q *Queue[T]) Consume(data *T) error {
 
 	err = json.Unmarshal([]byte(dataStr), data)
 	if err != nil {
-		// retry later
-		_ = q.produce(dataStr)
+		attempts, rejectErr := q.reject(dataStr, err)
+		if rejectErr != nil {
+			return errors.Join(err, rejectErr)
+		}
+		if attempts < MaxAttempts {
+			_ = q.notify()
+		}
 		return err
 	}
 	return nil
+}
+
+// DeadLetters returns the messages that were given up on, as raw JSON, the
+// oldest first.
+func (q *Queue[T]) DeadLetters() ([]string, error) {
+	return redis.GetList(q.deadListName())
+}
+
+// RetryDeadLetters moves the dead letters back into the queue, where they get
+// MaxAttempts new attempts, and returns how many there were.
+func (q *Queue[T]) RetryDeadLetters() (count int64, err error) {
+	// A consumer may be giving up on them again already, so do not wait for
+	// the list to become empty
+	total, err := redis.LLen(q.deadListName())
+	if err != nil {
+		return 0, err
+	}
+	for ; count < total; count++ {
+		dataStr, err := redis.LPop(q.deadListName())
+		if errors.Is(err, goredis.Nil) {
+			break
+		}
+		if err != nil {
+			return count, err
+		}
+		if err = q.produce(dataStr); err != nil {
+			return count, errors.Join(err, redis.LPush(q.deadListName(), dataStr))
+		}
+	}
+	return count, nil
 }
 
 // Len retrieve the queue len
@@ -155,6 +237,9 @@ func (q *Queue[T]) Len() (result int64) {
 
 // Subscribe creates a subscription to receive new task notifications
 // Returns a channel that will receive task data whenever new tasks are added
+//
+// Once ctx is done the channel is closed. A task that was not received by then
+// is back in the queue before that happens.
 func (q *Queue[T]) Subscribe(ctx context.Context) (<-chan T, error) {
 	taskChan := make(chan T)
 
@@ -162,59 +247,39 @@ func (q *Queue[T]) Subscribe(ctx context.Context) (<-chan T, error) {
 	// drained still triggers a notification
 	pubsub := redis.Subscribe("queue_notify:" + q.listName)
 
-	// send delivers the task unless the subscription is cancelled first
-	send := func(task T) {
-		select {
-		case taskChan <- task:
-		case <-ctx.Done():
-		}
-	}
-
 	// A single goroutine owns taskChan: it is the only sender and closes it
 	go func() {
 		defer pubsub.Close()
 		defer close(taskChan)
-
-		// Deliver the tasks that were queued before the subscription
-		if err := q.LockContext(ctx); err == nil {
-			for ctx.Err() == nil && q.Len() > 0 {
-				var task T
-				if err = q.Consume(&task); err == nil {
-					send(task)
-				}
+		defer func() {
+			// What is left is up to the other consumers
+			if q.Len() > 0 {
+				_ = q.notify()
 			}
-			_ = q.Unlock()
-		}
+		}()
 
+		notifications := pubsub.Channel()
 		for {
+			// Set while there are tasks left that this consumer cannot decode
+			var retry <-chan time.Time
+			if delay := q.deliver(ctx, taskChan); delay > 0 {
+				retry = time.After(delay)
+			}
+
 			select {
 			case <-ctx.Done():
 				return
-			case <-pubsub.Channel():
-				// When notification received, try to acquire lock before consuming
-				err := q.LockContext(ctx)
-				if err != nil {
-					// If lock acquisition fails, continue to next iteration
+			case <-notifications:
+			case <-retry:
+				// Wake all consumers, another one may be able to decode them
+				if q.notify() != nil {
 					continue
 				}
-
-				// Check if queue has any messages before attempting to consume
-				if q.Len() == 0 {
-					// Queue is empty, release lock and continue
-					_ = q.Unlock()
-					continue
+				select {
+				case <-ctx.Done():
+					return
+				case <-notifications:
 				}
-
-				// Try to consume task from queue
-				var task T
-				err = q.Consume(&task)
-				if err == nil {
-					// Only send to channel if successfully consumed
-					send(task)
-				}
-
-				// Always release the lock
-				_ = q.Unlock()
 			}
 		}
 	}()
@@ -222,19 +287,70 @@ func (q *Queue[T]) Subscribe(ctx context.Context) (<-chan T, error) {
 	return taskChan, nil
 }
 
-// Clean completely empties the queue
+// deliver sends the queued tasks to taskChan until the queue is empty, or holds
+// nothing but tasks that cannot be decoded. It returns how long to wait before
+// trying those again, 0 if there are none.
+func (q *Queue[T]) deliver(ctx context.Context, taskChan chan<- T) (delay time.Duration) {
+	var rejected int64 // they are at the end of the queue
+	for ctx.Err() == nil {
+		length, err := redis.LLen(q.listName)
+		if err == nil && length <= rejected {
+			return delay
+		}
+
+		var dataStr string
+		if err == nil {
+			dataStr, err = q.consumeLocked(ctx)
+		}
+		if errors.Is(err, goredis.Nil) {
+			// Another consumer was faster
+			continue
+		}
+		if err != nil {
+			// Redis is not available or the lock is taken. Notifications may
+			// get lost meanwhile, so do not wait for the next one
+			select {
+			case <-ctx.Done():
+			case <-time.After(retryBackoff):
+			}
+			continue
+		}
+
+		var task T
+		if err = json.Unmarshal([]byte(dataStr), &task); err != nil {
+			attempts, err := q.reject(dataStr, err)
+			if err != nil {
+				logger.Errorf("queue %s: lost a message that cannot be decoded: %v", q.listName, err)
+			} else if attempts < MaxAttempts {
+				rejected++
+				delay = max(delay, retryBackoff<<(attempts-1))
+			}
+			continue
+		}
+
+		select {
+		case taskChan <- task:
+		case <-ctx.Done():
+			if err = q.putBack(dataStr); err != nil {
+				logger.Errorf("queue %s: lost a message on cancellation: %v", q.listName, err)
+			}
+		}
+	}
+	return 0
+}
+
+// consumeLocked takes a message while holding the lock of the queue, so that
+// whoever holds it can keep the subscriptions away from the queue. The lock is
+// not held any longer than that: handing over the task can take any time.
+func (q *Queue[T]) consumeLocked(ctx context.Context) (string, error) {
+	if err := q.LockContext(ctx); err != nil {
+		return "", err
+	}
+	defer func() { _ = q.Unlock() }()
+	return q.consume()
+}
+
+// Clean completely empties the queue, including the dead letters
 func (q *Queue[T]) Clean() error {
-	// Get all elements first
-	elements, err := redis.GetList(q.listName)
-	if err != nil {
-		return err
-	}
-
-	// If queue is already empty, return
-	if len(elements) == 0 {
-		return nil
-	}
-
-	// Delete the queue
-	return redis.Del(q.listName)
+	return redis.Del(q.listName, q.deadListName())
 }
