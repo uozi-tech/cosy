@@ -126,6 +126,35 @@ cosy.RegisterCronJob("error-handling-task", func(s gocron.Scheduler) {
 })
 ```
 
+### 任务 panic
+
+自 `v1.38.0` 起，任务函数发生 panic 时不再结束整个进程：Cosy 会恢复这个 panic，把任务名、任务 ID 和调用栈写入错误日志，任务仍按计划继续执行。同时 gocron 会把它当作一次失败，触发 `AfterJobRunsWithError`（错误为 `gocron.ErrPanicRecovered`）。
+
+需要自行处理时，可以为任务设置 `AfterJobRunsWithPanic`，它会取代 Cosy 默认的日志：
+
+```go
+gocron.WithEventListeners(
+    gocron.AfterJobRunsWithPanic(func(jobID uuid.UUID, jobName string, recoverData any) {
+        sendAlert(fmt.Sprintf("任务 %s panic: %v", jobName, recoverData))
+    }),
+)
+```
+
+::: warning
+只有任务函数本身受到保护。`BeforeJobRuns`、`AfterJobRuns` 等监听器里的 panic 以及任务自己启动的 goroutine 里的 panic 仍会结束进程。
+:::
+
+## 启动与停止
+
+使用项目级简化时，`cosy.Boot` 会启动调度器，并在退出时停止它。只使用接口级简化的项目需要自己调用：
+
+```go
+cron.Start()      // 启动调度器，运行已注册的任务
+defer cron.Stop() // 停止调度器，等待正在执行的任务结束（最多 10 秒）
+```
+
+自 `v1.38.0` 起，调度器已在运行时再次调用 `cron.Start()` 不会有任何效果；此前每多调用一次，所有任务就会多执行一份，而且 `cron.Stop()` 只能停止最后一份。需要加载新注册的任务时，先调用 `cron.Stop()` 再调用 `cron.Start()`。
+
 ## 完整示例
 
 ```go
