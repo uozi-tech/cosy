@@ -2,6 +2,9 @@ package cosy
 
 import (
 	"net/http"
+
+	"github.com/uozi-tech/cosy/model"
+	"gorm.io/gorm"
 )
 
 func (c *Ctx[T]) Get() {
@@ -17,15 +20,14 @@ func (c *Ctx[T]) Get() {
 		SetGormAction(func(ctx *Ctx[T]) {
 			db := c.applyGormScopes(c.Tx)
 			if c.table != "" {
-				db = db.Table(c.table)
+				db = db.Table(c.table, c.tableArgs...)
 			}
-			c.handleTable()
 			db = c.resolvePreload(db)
 			db = c.resolveJoins(db)
 
 			// scan into custom struct
 			if c.scan != nil {
-				r := c.scan(db)
+				r := c.scan(c.scanOneRecord(db))
 				if err, ok := r.(error); ok {
 					ctx.AbortWithError(err)
 					return
@@ -58,4 +60,27 @@ func (c *Ctx[T]) Get() {
 			})
 		}).GetOrGetList()
 
+}
+
+// scanOneRecord limits the query of a scan function to the record of c.ID, which
+// must not be deleted. Without an id, on a route that has no :id, the function
+// selects on its own.
+func (c *Ctx[T]) scanOneRecord(db *gorm.DB) *gorm.DB {
+	var none model.IDType
+	if c.ID == none {
+		return db
+	}
+	// As a scope it runs after the function, which may ask for Unscoped. Giving
+	// the query a Model instead would change the columns it selects.
+	return db.Where(c.matchesID()).Scopes(func(tx *gorm.DB) *gorm.DB {
+		stmt := &gorm.Statement{DB: tx}
+		if err := stmt.Parse(new(T)); err != nil {
+			_ = tx.AddError(err)
+			return tx
+		}
+		for _, softDelete := range stmt.Schema.QueryClauses {
+			tx.Statement.AddClause(softDelete)
+		}
+		return tx
+	})
 }
