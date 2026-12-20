@@ -5,7 +5,6 @@ package settings
 import (
 	"log"
 	"os"
-	"reflect"
 
 	"github.com/elliotchance/orderedmap/v3"
 	"go.yaml.in/yaml/v3"
@@ -91,22 +90,6 @@ func MapTo(section string, v any) error {
 
 // ReflectFrom the settings (kept for backward compatibility)
 func ReflectFrom(section string, v any) {
-}
-
-// ProtectedFill fill the target settings with new settings
-func ProtectedFill(targetSettings any, newSettings any) {
-	settingsMu.Lock()
-	defer settingsMu.Unlock()
-
-	s := reflect.TypeOf(targetSettings).Elem()
-	vt := reflect.ValueOf(targetSettings).Elem()
-	vn := reflect.ValueOf(newSettings).Elem()
-
-	for i := 0; i < s.NumField(); i++ {
-		if s.Field(i).Tag.Get("protected") != "true" {
-			vt.Field(i).Set(vn.Field(i))
-		}
-	}
 }
 
 // Save the settings

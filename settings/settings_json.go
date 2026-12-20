@@ -95,23 +95,6 @@ func MapTo(section string, v any) error {
 func ReflectFrom(section string, v any) {
 }
 
-// ProtectedFill fill the target settings with new settings
-func ProtectedFill(targetSettings any, newSettings any) {
-	settingsMu.Lock()
-	defer settingsMu.Unlock()
-
-	s := reflect.TypeOf(targetSettings).Elem()
-	vt := reflect.ValueOf(targetSettings).Elem()
-	vn := reflect.ValueOf(newSettings).Elem()
-
-	// copy the values from new to target settings if it is not protected
-	for i := 0; i < s.NumField(); i++ {
-		if s.Field(i).Tag.Get("protected") != "true" {
-			vt.Field(i).Set(vn.Field(i))
-		}
-	}
-}
-
 // Save the settings
 func Save() (err error) {
 	settingsMu.Lock()
