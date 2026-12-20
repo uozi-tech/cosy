@@ -1,30 +1,36 @@
 package filter
 
 import (
-	"fmt"
 	"strings"
 	"sync"
 
 	"github.com/gin-gonic/gin"
-	"github.com/uozi-tech/cosy/logger"
 	"github.com/uozi-tech/cosy/model"
 	"gorm.io/gorm"
-	"gorm.io/gorm/clause"
 )
 
 var (
-	fuzzyLikeClause = " LIKE ?"
+	fuzzyLikeClause string
 	fuzzyLikeOnce   sync.Once
 )
+
+// The wildcards of LIKE are text in a search. SQLite has no escape character by
+// default and a backslash is written differently in MySQL, so the clause names
+// another one.
+var escapeLike = strings.NewReplacer("!", "!!", "%", "!%", "_", "!_")
+
+func fuzzyPattern(value string) string {
+	return "%" + escapeLike.Replace(value) + "%"
+}
 
 // resolveFuzzyClause picks the fuzzy-match clause for a given dialect name.
 // PostgreSQL's LIKE is case-sensitive, so ILIKE keeps behavior consistent with
 // MySQL / SQLite (whose LIKE is case-insensitive by default).
 func resolveFuzzyClause(dialect string) string {
 	if dialect == "postgres" {
-		return " ILIKE ?"
+		return " ILIKE ? ESCAPE '!'"
 	}
-	return " LIKE ?"
+	return " LIKE ? ESCAPE '!'"
 }
 
 // fuzzyLike returns the fuzzy match clause for the active dialect, resolved
@@ -38,35 +44,25 @@ func fuzzyLike() string {
 
 func QueryToFussySearch(c *gin.Context, db *gorm.DB, col Column) *gorm.DB {
 	if qArr := c.QueryArray(col.QueryKey + "[]"); qArr != nil {
-		db = applyFuzzyCondition(c, db, col.DBColumn, qArr)
+		db = applyFuzzyCondition(db, col.DBColumn, qArr)
 	} else if q := c.Query(col.QueryKey); q != "" {
-		db = applyFuzzyCondition(c, db, col.DBColumn, []string{q})
+		db = applyFuzzyCondition(db, col.DBColumn, []string{q})
 	}
 	return db
 }
 
-func applyFuzzyCondition(c *gin.Context, tx *gorm.DB, column string, values []string) *gorm.DB {
-	stmt := tx.Statement
-
-	// build column name (column LIKE ?)
-	var colBuilder strings.Builder
-	stmt.QuoteTo(&colBuilder, clause.Column{Table: stmt.Table, Name: column})
-	colBuilder.WriteString(fuzzyLike())
-
-	db := model.UseDB(c)
-	var valueBuilder strings.Builder
-
-	for _, value := range values {
-		// build value for query (%value%)
-		valueBuilder.Reset()
-		valueBuilder.WriteString("%")
-		valueBuilder.WriteString(value)
-		valueBuilder.WriteString("%")
-
-		db = db.Or(colBuilder.String(), valueBuilder.String())
+func applyFuzzyCondition(tx *gorm.DB, column string, values []string) *gorm.DB {
+	if len(values) > MaxFuzzyValues {
+		return tooManyValues(tx)
 	}
 
-	return tx.Where(db)
+	condition := quoteColumn(tx, column) + fuzzyLike()
+	group := tx.Session(&gorm.Session{NewDB: true})
+	for _, value := range values {
+		group = group.Or(condition, fuzzyPattern(value))
+	}
+
+	return tx.Where(group)
 }
 
 func QueryToFussyKeysSearch(c *gin.Context, tx *gorm.DB, cols ...Column) *gorm.DB {
@@ -75,52 +71,16 @@ func QueryToFussyKeysSearch(c *gin.Context, tx *gorm.DB, cols ...Column) *gorm.D
 		return tx
 	}
 
-	// build value for query (%value%)
-	var valueBuilder strings.Builder
-	valueBuilder.WriteString("%")
-	valueBuilder.WriteString(value)
-	valueBuilder.WriteString("%")
-	likeValue := valueBuilder.String()
-
-	likeClause := fuzzyLike()
-	db := model.UseDB(c)
-	var colBuilder strings.Builder
-	stmt := tx.Statement
-
+	pattern := fuzzyPattern(value)
+	group := tx.Session(&gorm.Session{NewDB: true})
 	for _, col := range cols {
-		// build column name (column LIKE ?)
-		colBuilder.Reset()
-		stmt.QuoteTo(&colBuilder, clause.Column{Table: stmt.Table, Name: col.DBColumn})
-		colBuilder.WriteString(likeClause)
-
-		db = db.Or(colBuilder.String(), likeValue)
+		group = group.Or(quoteColumn(tx, col.DBColumn)+fuzzyLike(), pattern)
 	}
 
-	return tx.Where(db)
+	return tx.Where(group)
 }
 
+// QueryToOrFussySearch adds the filters as one condition, see QueryToOrSearch.
 func QueryToOrFussySearch(c *gin.Context, db *gorm.DB, cols ...Column) *gorm.DB {
-	likeClause := fuzzyLike()
-	for _, col := range cols {
-		if c.Query(col.QueryKey) != "" {
-			var sb strings.Builder
-			stmt := db.Statement
-
-			stmt.QuoteTo(&sb, clause.Column{Table: stmt.Table, Name: col.DBColumn})
-
-			sb.WriteString(likeClause)
-
-			var sbValue strings.Builder
-
-			_, err := fmt.Fprintf(&sbValue, "%%%s%%", c.Query(col.QueryKey))
-
-			if err != nil {
-				logger.Error(err)
-				continue
-			}
-
-			db = db.Or(sb.String(), sbValue.String())
-		}
-	}
-	return db
+	return QueryToOrSearch(c, db, nil, nil, cols)
 }
