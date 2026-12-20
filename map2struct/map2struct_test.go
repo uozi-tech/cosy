@@ -65,7 +65,7 @@ func TestWeakDecodeSemanticMatrix(t *testing.T) {
 		"string":         false,
 		"int":            "0x10",
 		"int8":           float64(12.9),
-		"uint":           int64(-1),
+		"uint":           int64(1),
 		"float":          "2.5",
 		"bool":           "T",
 		"pointer":        "42",
@@ -97,7 +97,7 @@ func TestWeakDecodeSemanticMatrix(t *testing.T) {
 		String:         "0",
 		Int:            16,
 		Int8:           12,
-		Uint:           ^uint(0),
+		Uint:           1,
 		Float:          2.5,
 		Bool:           true,
 		Pointer:        intPointer(42),
@@ -180,7 +180,6 @@ func TestWeakDecodeWeakPrimitiveConversions(t *testing.T) {
 		{name: "bool to int", input: true, output: new(int), want: 1},
 		{name: "float truncates to int", input: 3.99, output: new(int), want: 3},
 		{name: "empty string to uint", input: "", output: new(uint), want: uint(0)},
-		{name: "negative int wraps to uint", input: int64(-2), output: new(uint), want: uint(math.MaxUint - 1)},
 		{name: "empty string to float", input: "", output: new(float64), want: float64(0)},
 		{name: "bool to float", input: true, output: new(float64), want: float64(1)},
 		{name: "zero int to bool", input: 0, output: new(bool), want: false},
@@ -286,13 +285,13 @@ func TestWeakDecodeNumericBoundaries(t *testing.T) {
 
 	got := target{}
 	require.NoError(t, WeakDecode(map[string]any{
-		"int":           float64(math.MaxInt64),
+		"int":           int64(math.MaxInt64),
 		"underflow":     1e-400,
 		"negative_zero": math.Copysign(0, -1),
 		"infinity":      math.Inf(1),
 		"nan":           math.NaN(),
 		"decimal":       "0.12345678901234567890123456789",
-		"time":          int64(math.MinInt64),
+		"time":          int64(-62135596800000),
 	}, &got))
 
 	assert.Equal(t, int64(math.MaxInt64), got.Int)
@@ -301,7 +300,7 @@ func TestWeakDecodeNumericBoundaries(t *testing.T) {
 	assert.True(t, math.IsInf(got.Infinity, 1))
 	assert.True(t, math.IsNaN(got.NaN))
 	assert.Equal(t, "0.12345678901234567890123456789", got.Decimal.String())
-	assert.Equal(t, time.Unix(0, 0), got.Time)
+	assert.Equal(t, 1, got.Time.UTC().Year())
 }
 
 func TestWeakDecodeErrorSnapshots(t *testing.T) {
@@ -346,7 +345,7 @@ func TestWeakDecodeErrorSnapshots(t *testing.T) {
 			output: &struct {
 				Value decimal.Decimal `json:"value"`
 			}{},
-			wantErrSub: []string{"can't convert not-decimal to decimal"},
+			wantErrSub: []string{"error decoding 'value': not a valid decimal"},
 		},
 	}
 

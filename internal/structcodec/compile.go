@@ -41,10 +41,14 @@ func compilePlan(typ reflect.Type) (*decodePlan, error) {
 // currently being expanded: an embedded pointer to one of them (a recursive
 // type such as `type Node struct{ *Node }`) is compiled as a plain named
 // field instead of being expanded again, so compilation always terminates.
+// A field tagged json:"-" has no key, as in encoding/json.
 func walkFields(typ reflect.Type, prefix []addressStep, fields *[]fieldPlan, ancestors map[reflect.Type]bool) {
 	for i := 0; i < typ.NumField(); i++ {
 		field := typ.Field(i)
 		tag := field.Tag.Get("json")
+		if tag == "-" {
+			continue
+		}
 		parts := strings.Split(tag, ",")
 		name := field.Name
 		if len(parts) > 0 && parts[0] != "" {
