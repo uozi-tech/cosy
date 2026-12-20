@@ -7,11 +7,24 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"regexp"
 	"strconv"
 	"strings"
 	"time"
 
 	"github.com/pierrec/lz4/v4"
+)
+
+const (
+	maxResponseBytes = 64 << 20
+	maxErrorBytes    = 4 << 10
+)
+
+// The names are put into the host and the path of a request, so nothing but
+// what SLS allows in them is let through.
+var (
+	projectName  = regexp.MustCompile(`^[a-z0-9]([a-z0-9-]*[a-z0-9])?$`)
+	logstoreName = regexp.MustCompile(`^[a-z0-9]([a-z0-9_-]*[a-z0-9])?$`)
 )
 
 // Client is an SLS HTTP API client for management and data operations.
@@ -56,11 +69,18 @@ func splitSchemeHost(u string) (scheme, host string) {
 
 // do executes a signed HTTP request and returns the response body.
 // On non-200 status, an *Error is returned.
-func (c *Client) do(method, project, uri string, headers map[string]string, body []byte) ([]byte, error) {
-	return c.doContext(context.Background(), method, project, uri, headers, body)
+// An empty project sends the request to the endpoint itself.
+func (c *Client) do(method, project, logstore, uri string, headers map[string]string, body []byte) ([]byte, error) {
+	return c.doContext(context.Background(), method, project, logstore, uri, headers, body)
 }
 
-func (c *Client) doContext(ctx context.Context, method, project, uri string, headers map[string]string, body []byte) ([]byte, error) {
+func (c *Client) doContext(ctx context.Context, method, project, logstore, uri string, headers map[string]string, body []byte) ([]byte, error) {
+	if project != "" && !projectName.MatchString(project) {
+		return nil, fmt.Errorf("sls: invalid project name %q", project)
+	}
+	if !logstoreName.MatchString(logstore) {
+		return nil, fmt.Errorf("sls: invalid logstore name %q", logstore)
+	}
 	base := c.baseURL(project)
 
 	if headers == nil {
@@ -84,9 +104,9 @@ func (c *Client) doContext(ctx context.Context, method, project, uri string, hea
 		return nil, fmt.Errorf("sls: http request: %w", err)
 	}
 	defer resp.Body.Close()
-	respBody, _ := io.ReadAll(resp.Body)
 
 	if resp.StatusCode != http.StatusOK {
+		respBody, _ := io.ReadAll(io.LimitReader(resp.Body, maxErrorBytes))
 		slsErr := &Error{HTTPCode: int32(resp.StatusCode)}
 		if json.Unmarshal(respBody, slsErr) != nil {
 			slsErr.Code = "Unknown"
@@ -94,6 +114,13 @@ func (c *Client) doContext(ctx context.Context, method, project, uri string, hea
 		}
 		slsErr.RequestID = resp.Header.Get("x-log-requestid")
 		return nil, slsErr
+	}
+	respBody, err := io.ReadAll(io.LimitReader(resp.Body, maxResponseBytes+1))
+	if err != nil {
+		return nil, fmt.Errorf("sls: read response: %w", err)
+	}
+	if len(respBody) > maxResponseBytes {
+		return nil, fmt.Errorf("sls: response larger than %d bytes", maxResponseBytes)
 	}
 	return respBody, nil
 }
@@ -103,7 +130,7 @@ func (c *Client) doContext(ctx context.Context, method, project, uri string, hea
 // GetLogStore checks if a LogStore exists. Returns nil on success.
 func (c *Client) GetLogStore(project, logstore string) error {
 	h := map[string]string{"x-log-bodyrawsize": "0"}
-	_, err := c.do("GET", project, "/logstores/"+logstore, h, nil)
+	_, err := c.do("GET", project, logstore, "/logstores/"+logstore, h, nil)
 	return err
 }
 
@@ -122,7 +149,7 @@ func (c *Client) CreateLogStore(project, logstore string, ttl, shardCount int, a
 		"x-log-bodyrawsize": strconv.Itoa(len(body)),
 		"Content-Type":      "application/json",
 	}
-	_, err := c.do("POST", project, "/logstores", h, body)
+	_, err := c.do("POST", project, logstore, "/logstores", h, body)
 	return err
 }
 
@@ -132,7 +159,7 @@ func (c *Client) GetIndex(project, logstore string) (*Index, error) {
 		"x-log-bodyrawsize": "0",
 		"Content-Type":      "application/json",
 	}
-	data, err := c.do("GET", project, fmt.Sprintf("/logstores/%s/index", logstore), h, nil)
+	data, err := c.do("GET", project, logstore, fmt.Sprintf("/logstores/%s/index", logstore), h, nil)
 	if err != nil {
 		return nil, err
 	}
@@ -150,7 +177,7 @@ func (c *Client) CreateIndex(project, logstore string, index Index) error {
 		"x-log-bodyrawsize": strconv.Itoa(len(body)),
 		"Content-Type":      "application/json",
 	}
-	_, err := c.do("POST", project, fmt.Sprintf("/logstores/%s/index", logstore), h, body)
+	_, err := c.do("POST", project, logstore, fmt.Sprintf("/logstores/%s/index", logstore), h, body)
 	return err
 }
 
@@ -161,7 +188,7 @@ func (c *Client) UpdateIndex(project, logstore string, index Index) error {
 		"x-log-bodyrawsize": strconv.Itoa(len(body)),
 		"Content-Type":      "application/json",
 	}
-	_, err := c.do("PUT", project, fmt.Sprintf("/logstores/%s/index", logstore), h, body)
+	_, err := c.do("PUT", project, logstore, fmt.Sprintf("/logstores/%s/index", logstore), h, body)
 	return err
 }
 
@@ -186,7 +213,7 @@ func (c *Client) GetLogs(ctx context.Context, project, logstore string, query Ge
 	headers := map[string]string{
 		"Content-Type": "application/json",
 	}
-	data, err := c.doContext(ctx, http.MethodPost, project, "/logstores/"+logstore+"/logs", headers, body)
+	data, err := c.doContext(ctx, http.MethodPost, project, logstore, "/logstores/"+logstore+"/logs", headers, body)
 	if err != nil {
 		return nil, err
 	}
@@ -201,6 +228,11 @@ func (c *Client) GetLogs(ctx context.Context, project, logstore string, query Ge
 
 // PutLogs sends a LogGroup to SLS via load-balanced shards.
 func (c *Client) PutLogs(project, logstore string, lg *LogGroup) error {
+	return c.PutLogsContext(context.Background(), project, logstore, lg)
+}
+
+// PutLogsContext is PutLogs with a context that can end the request.
+func (c *Client) PutLogsContext(ctx context.Context, project, logstore string, lg *LogGroup) error {
 	raw := MarshalLogGroup(lg)
 	if len(raw) == 0 {
 		return nil
@@ -216,7 +248,7 @@ func (c *Client) PutLogs(project, logstore string, lg *LogGroup) error {
 		"x-log-bodyrawsize":  strconv.Itoa(rawSize),
 		"Content-Type":       "application/x-protobuf",
 	}
-	_, err = c.do("POST", project, fmt.Sprintf("/logstores/%s/shards/lb", logstore), h, compressed)
+	_, err = c.doContext(ctx, http.MethodPost, project, logstore, fmt.Sprintf("/logstores/%s/shards/lb", logstore), h, compressed)
 	return err
 }
 
