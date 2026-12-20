@@ -184,6 +184,30 @@ func processItem() error {
 
 如果传入的不是 `cosy.Error` 类型的错误，函数会原样返回错误而不做任何修改。
 
+## 请求数据无法写入模型
+
+`Create`、`Modify` 和 `Custom` 在校验通过之后把请求数据写入模型。数据与字段类型不符（例如向整数字段提交 `"abc"`）或数值超出字段范围时，自 `v1.38.0` 起响应 400，`debug` 和 `release` 模式相同：
+
+```json
+{
+  "code": 400,
+  "message": "1 error(s) decoding:\n\n* cannot parse 'age' as int: invalid syntax"
+}
+```
+
+此前响应 500，在 `release` 模式下 `message` 为 `Server Error`。响应体的结构没有变化。
+
+每条错误以 `* ` 开头，格式如下，一次最多列出 20 条：
+
+| 格式 | 含义 |
+|---|---|
+| `cannot parse '字段' as int: 原因`（或 `uint`、`float`、`bool`） | 无法转换，或超出范围（`value out of range`） |
+| `'字段' expected type '类型', got unconvertible type '类型'` | JSON 类型不符 |
+| `'字段' expected a map, got '类型'` | 需要对象 |
+| `error decoding '字段': 原因` | 时间、日期、`decimal` 等类型无法解析 |
+
+自 `v1.38.0` 起，错误文本不再包含提交的值，它会写入日志和响应，而提交的值可能是密码。直接调用 `map2struct.WeakDecode` 得到的错误文本也是如此，其状态码由调用方决定。
+
 ## 声明 HTTP 状态码
 
 在 `v1.38.0` 中，我们新增了 `cosy.WithHTTPStatus` 函数，用于声明某个错误由 `cosy.ErrHandler`（以及 `ctx.AbortWithError`）响应时使用的 HTTP 状态码。

@@ -11,8 +11,8 @@ func compilePlan(typ reflect.Type) (*decodePlan, error) {
 		return nil, fmt.Errorf("structcodec: cannot compile %s", typ)
 	}
 
-	plan := &decodePlan{typ: typ}
-	walkFields(typ, nil, &plan.fields, map[reflect.Type]bool{typ: true})
+	plan := &decodePlan{typ: typ, hidden: make(map[string]reflect.Type)}
+	walkFields(typ, nil, plan, map[reflect.Type]bool{typ: true})
 	plan.index = make(map[string]int, len(plan.fields))
 	plan.lowerIndex = make(map[string]int, len(plan.fields))
 	for i := range plan.fields {
@@ -41,7 +41,9 @@ func compilePlan(typ reflect.Type) (*decodePlan, error) {
 // currently being expanded: an embedded pointer to one of them (a recursive
 // type such as `type Node struct{ *Node }`) is compiled as a plain named
 // field instead of being expanded again, so compilation always terminates.
-func walkFields(typ reflect.Type, prefix []addressStep, fields *[]fieldPlan, ancestors map[reflect.Type]bool) {
+// A field tagged json:"-" has no key, as in encoding/json. An embedded struct
+// with that tag is still expanded: its fields may have rules of their own.
+func walkFields(typ reflect.Type, prefix []addressStep, plan *decodePlan, ancestors map[reflect.Type]bool) {
 	for i := 0; i < typ.NumField(); i++ {
 		field := typ.Field(i)
 		tag := field.Tag.Get("json")
@@ -62,14 +64,14 @@ func walkFields(typ reflect.Type, prefix []addressStep, fields *[]fieldPlan, anc
 		fieldType := field.Type
 		if squash && fieldType.Kind() == reflect.Struct && !ancestors[fieldType] {
 			ancestors[fieldType] = true
-			walkFields(fieldType, steps, fields, ancestors)
+			walkFields(fieldType, steps, plan, ancestors)
 			delete(ancestors, fieldType)
 			continue
 		}
 		if squash && fieldType.Kind() == reflect.Pointer && fieldType.Elem().Kind() == reflect.Struct && !ancestors[fieldType.Elem()] {
 			steps[len(steps)-1].ptrType = fieldType
 			ancestors[fieldType.Elem()] = true
-			walkFields(fieldType.Elem(), steps, fields, ancestors)
+			walkFields(fieldType.Elem(), steps, plan, ancestors)
 			delete(ancestors, fieldType.Elem())
 			continue
 		}
@@ -77,8 +79,17 @@ func walkFields(typ reflect.Type, prefix []addressStep, fields *[]fieldPlan, anc
 		if field.PkgPath != "" {
 			continue
 		}
-		*fields = append(*fields, fieldPlan{
+		if tag == "-" {
+			for directive := range strings.SplitSeq(field.Tag.Get("cosy"), ";") {
+				if name, ok := strings.CutPrefix(directive, "json:"); ok {
+					plan.hidden[name] = fieldType
+				}
+			}
+			continue
+		}
+		plan.fields = append(plan.fields, fieldPlan{
 			name:   name,
+			typ:    fieldType,
 			steps:  steps,
 			decode: compileValueDecoder(fieldType),
 		})

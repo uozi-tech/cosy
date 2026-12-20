@@ -21,15 +21,9 @@ func (c *Ctx[T]) Modify() {
 			modifyHook[T]()(c)
 			prepareHook(ctx)
 		}).
-		SetValidate(func(ctx *Ctx[T]) {
-			errs := c.validate()
-			if len(errs) > 0 {
-				c.JSON(http.StatusNotAcceptable, NewValidateError(errs))
-				c.Abort()
-				return
-			}
-		}).
+		SetValidate(validateWrite[T]).
 		SetBeforeDecode(func(ctx *Ctx[T]) {
+			c.Tx = reusable(c.Tx)
 			tx := c.applyGormScopes(c.Tx)
 			if err := tx.First(&c.OriginModel, "id = ?", c.ID).Error; err != nil {
 				ctx.AbortWithError(err)
@@ -43,14 +37,16 @@ func (c *Ctx[T]) Modify() {
 				c.AddSelectedFields(c.resolveColumn(k))
 			}
 			if err := map2struct.WeakDecode(c.Payload, &c.Model); err != nil {
-				ctx.AbortWithError(err)
+				ctx.abortDecodeError(err)
 				return
 			}
 		}).
 		SetBeforeExecute(beforeExecuteHook[T]).
 		SetGormAction(func(ctx *Ctx[T]) {
+			c.Tx = reusable(c.Tx)
+			save := c.Tx
 			if c.table != "" {
-				c.Tx = c.Tx.Table(c.table, c.tableArgs...)
+				save = save.Table(c.table, c.tableArgs...)
 			}
 
 			v := reflect.ValueOf(&c.Model).Elem()
@@ -73,8 +69,8 @@ func (c *Ctx[T]) Modify() {
 				return
 			}
 
-			if err := c.Tx.Select(fields).Save(&c.Model).Error; err != nil {
-				ctx.AbortWithError(err)
+			if err := save.Select(fields).Save(&c.Model).Error; err != nil {
+				ctx.abortWriteError(err)
 				return
 			}
 

@@ -1,10 +1,15 @@
 package rulecheck
 
 import (
+	"encoding/json"
+	"reflect"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/go-playground/validator/v10"
+	"github.com/guregu/null/v6"
+	"github.com/shopspring/decimal"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -46,7 +51,7 @@ func TestValidateMapBuiltins(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			failures := ValidateMap(validate, map[string]any{"field": tt.value}, map[string]any{"field": tt.rule})
+			failures := ValidateMap(validate, map[string]any{"field": tt.value}, map[string]any{"field": tt.rule}, nil)
 			assert.Equal(t, tt.valid, len(failures) == 0, "failures: %#v", failures)
 		})
 	}
@@ -59,13 +64,13 @@ func TestValidateMapFallbackUsesRegisteredValidator(t *testing.T) {
 	}))
 
 	assert.Empty(t, ValidateMap(validate,
-		map[string]any{"count": 4}, map[string]any{"count": "required,even_number"}))
+		map[string]any{"count": 4}, map[string]any{"count": "required,even_number"}, nil))
 	assert.Contains(t, ValidateMap(validate,
-		map[string]any{"count": 3}, map[string]any{"count": "required,even_number"}), "count")
+		map[string]any{"count": 3}, map[string]any{"count": "required,even_number"}, nil), "count")
 
 	var absent *int
 	assert.Empty(t, ValidateMap(validate,
-		map[string]any{"count": absent}, map[string]any{"count": "omitempty,even_number"}),
+		map[string]any{"count": absent}, map[string]any{"count": "omitempty,even_number"}, nil),
 		"fallback must preserve omitempty for nil pointer values")
 }
 
@@ -98,7 +103,7 @@ func TestAdversarialRulesNeverPanic(t *testing.T) {
 		t.Run(ruleName(rule), func(t *testing.T) {
 			assert.NotPanics(t, func() {
 				failures := ValidateMap(validate,
-					map[string]any{"field": []any{"value"}}, map[string]any{"field": rule})
+					map[string]any{"field": []any{"value"}}, map[string]any{"field": rule}, nil)
 				assert.Contains(t, failures, "field")
 			})
 		})
@@ -127,17 +132,48 @@ func TestValidateMapMatchesValidatorForCurrentRules(t *testing.T) {
 	}
 	for _, tt := range tests {
 		oldFailures := validate.ValidateMap(map[string]any{"field": tt.value}, map[string]any{"field": tt.rule})
-		newFailures := ValidateMap(validate, map[string]any{"field": tt.value}, map[string]any{"field": tt.rule})
+		newFailures := ValidateMap(validate, map[string]any{"field": tt.value}, map[string]any{"field": tt.rule}, nil)
 		assert.Equal(t, len(oldFailures), len(newFailures), "%v with %q", tt.value, tt.rule)
 	}
 }
 
 func FuzzValidateMapNeverPanics(f *testing.F) {
-	for _, rule := range []string{"required,email", "min=", "oneof=", "oneof='x", "unknown", "dive,hostname_port"} {
-		f.Add(rule, "value")
+	for _, rule := range []string{"required,email", "min=", "oneof=", "oneof='x", "unknown", "dive,hostname_port",
+		"omitempty,min=1,max=0x10", "gt=1.5|len=3", "eq=true", "ne=1", "dive,dive,lte=5", "dive,oneof=1 2"} {
+		for _, value := range []string{"value", "18", "1e9999", `["1",2]`, `{"a":[true,null]}`, "12345678901234567890123"} {
+			f.Add(rule, value)
+		}
 	}
 	validate := validator.New()
+	target := reflect.TypeFor[struct {
+		String  string
+		Int     int8
+		Uint    *uint
+		Float   float32
+		Bool    bool
+		Decimal decimal.Decimal
+		Null    null.String
+		Time    time.Time
+		Bytes   []byte
+		Lists   [][]int
+		Array   [2]string
+		Map     map[string][]bool
+		Struct  struct{ A int }
+		Any     any
+	}]()
 	f.Fuzz(func(t *testing.T, rule, value string) {
-		_ = ValidateMap(validate, map[string]any{"field": value}, map[string]any{"field": rule})
+		values := []any{value, json.Number(value)}
+		var decoded any
+		if json.Unmarshal([]byte(value), &decoded) == nil {
+			values = append(values, decoded)
+		}
+		for _, value := range values {
+			data, rules := make(map[string]any), make(map[string]any)
+			for field := range target.Fields() {
+				data[field.Name], rules[field.Name] = value, rule
+			}
+			_ = ValidateMap(validate, data, rules, target)
+			_ = ValidateMap(validate, data, rules, nil)
+		}
 	})
 }

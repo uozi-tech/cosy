@@ -57,7 +57,7 @@ func TestValidateMapMatchesValidatorOnEdgeCases(t *testing.T) {
 	}
 	for _, tt := range tests {
 		oldFailures := validate.ValidateMap(map[string]any{"field": tt.value}, map[string]any{"field": tt.rule})
-		newFailures := ValidateMap(validate, map[string]any{"field": tt.value}, map[string]any{"field": tt.rule})
+		newFailures := ValidateMap(validate, map[string]any{"field": tt.value}, map[string]any{"field": tt.rule}, nil)
 		assert.Equal(t, len(oldFailures), len(newFailures), "%#v with %q", tt.value, tt.rule)
 	}
 }
@@ -70,9 +70,9 @@ func TestOverrideRoutesBuiltinTagToValidator(t *testing.T) {
 	}))
 
 	rules := map[string]any{"d": "date"}
-	assert.Len(t, ValidateMap(validate, map[string]any{"d": "01/02/2024"}, rules), 1, "built-in date rejects slashes before the override")
+	assert.Len(t, ValidateMap(validate, map[string]any{"d": "01/02/2024"}, rules, nil), 1, "built-in date rejects slashes before the override")
 
 	Override("date")
-	assert.Empty(t, ValidateMap(validate, map[string]any{"d": "01/02/2024"}, rules))
-	assert.Len(t, ValidateMap(validate, map[string]any{"d": "2024-01-02"}, rules), 1)
+	assert.Empty(t, ValidateMap(validate, map[string]any{"d": "01/02/2024"}, rules, nil))
+	assert.Len(t, ValidateMap(validate, map[string]any{"d": "2024-01-02"}, rules, nil), 1)
 }
