@@ -8,7 +8,7 @@ type RedisConfig struct {
 	// Password is left out when the section is encoded as JSON, e.g. by an API
 	// that shows the settings. The json_settings build loads and saves it
 	// regardless, it goes by the field names.
-	Password string `json:"-"`
+	Password string `json:"-" protected:"true"`
 	DB       int
 	Prefix   string
 	// EnableTLS connects over TLS and verifies the certificate of the server.

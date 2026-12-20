@@ -5,8 +5,6 @@ package settings
 import (
 	"bytes"
 	"encoding/json"
-	"log"
-	"os"
 	"reflect"
 	"strings"
 	"unicode"
@@ -14,48 +12,13 @@ import (
 	"github.com/elliotchance/orderedmap/v3"
 )
 
-var (
-	ConfPath string
-)
-
-var sections = orderedmap.NewOrderedMap[string, any]()
-
-func init() {
-	sections.Set("app", AppSettings)
-	sections.Set("server", ServerSettings)
-	sections.Set("database", DataBaseSettings)
-	sections.Set("redis", RedisSettings)
-	sections.Set("sonyflake", SonyflakeSettings)
-	sections.Set("log", LogSettings)
-	sections.Set("sls", SLSSettings)
-	sections.Set("log_intake", LogIntakeSettings)
-}
-
-// Register the setting, this should be called before Init
-func Register(name string, ptr any) {
-	sections.Set(name, ptr)
-}
-
-// Init the settings
-func Init(confPath string) {
-	ConfPath = confPath
-	setup()
-	parseAllEnv()
-}
-
-// Load the settings
-func load() (err error) {
-	data, err := os.ReadFile(ConfPath)
-	if err != nil {
-		return err
-	}
-
+func decode(data []byte, sections *orderedmap.OrderedMap[string, any]) error {
 	if len(bytes.TrimSpace(data)) == 0 {
 		return nil
 	}
 
 	sectionMessages := make(map[string]json.RawMessage)
-	if err = json.Unmarshal(data, &sectionMessages); err != nil {
+	if err := json.Unmarshal(data, &sectionMessages); err != nil {
 		return err
 	}
 
@@ -65,7 +28,7 @@ func load() (err error) {
 			continue
 		}
 
-		if err = decodeJSONSection(rawSectionMessage, ptr); err != nil {
+		if err := decodeJSONSection(rawSectionMessage, ptr); err != nil {
 			return err
 		}
 	}
@@ -73,61 +36,18 @@ func load() (err error) {
 	return nil
 }
 
-// Reload the settings
-func Reload() error {
-	return load()
-}
-
-// Set up the settings
-func setup() {
-	err := load()
-	if err != nil {
-		log.Fatalf("setting.init, fail to parse JSON file: %v", err)
-	}
-}
-
-// MapTo the settings (kept for backward compatibility)
-func MapTo(section string, v any) error {
-	return nil
-}
-
-// ReflectFrom the settings (kept for backward compatibility)
-func ReflectFrom(section string, v any) {
-}
-
-// ProtectedFill fill the target settings with new settings
-func ProtectedFill(targetSettings any, newSettings any) {
-	settingsMu.Lock()
-	defer settingsMu.Unlock()
-
-	s := reflect.TypeOf(targetSettings).Elem()
-	vt := reflect.ValueOf(targetSettings).Elem()
-	vn := reflect.ValueOf(newSettings).Elem()
-
-	// copy the values from new to target settings if it is not protected
-	for i := 0; i < s.NumField(); i++ {
-		if s.Field(i).Tag.Get("protected") != "true" {
-			vt.Field(i).Set(vn.Field(i))
-		}
-	}
-}
-
-// Save the settings
-func Save() (err error) {
-	settingsMu.Lock()
-	defer settingsMu.Unlock()
-
+func encode(sections *orderedmap.OrderedMap[string, any]) ([]byte, error) {
 	configToSave := make(map[string]any)
 
 	for name, ptr := range sections.AllFromFront() {
 		configToSave[name] = encodeJSONSection(ptr)
 	}
 
-	return writeAtomically(ConfPath, func(f *os.File) error {
-		encoder := json.NewEncoder(f)
-		encoder.SetIndent("", "  ")
-		return encoder.Encode(configToSave)
-	})
+	var buf bytes.Buffer
+	encoder := json.NewEncoder(&buf)
+	encoder.SetIndent("", "  ")
+	err := encoder.Encode(configToSave)
+	return buf.Bytes(), err
 }
 
 func decodeJSONSection(rawSectionMessage json.RawMessage, ptr any) error {
@@ -243,14 +163,4 @@ func normalizeJSONFieldName(name string) string {
 	}
 
 	return normalizedName.String()
-}
-
-// WithoutRedis remove the redis settings
-func WithoutRedis() {
-	sections.Delete("redis")
-}
-
-// WithoutSonyflake remove the sonyflake settings
-func WithoutSonyflake() {
-	sections.Delete("sonyflake")
 }

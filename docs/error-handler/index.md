@@ -63,7 +63,7 @@ func ErrorHandler(c *gin.Context, err error)
 
 3. 其他情况（通常情况是未知错误、或者是由于设计缺陷引起）
 
-在 `ServerSettings.RunMode` 为 `debug`, `testing` 的情况下，函数会输出：
+在 `ServerSettings.RunMode` 为 `debug`、`test` 的情况下，函数会输出：
 ```json
 {
   "message": "未知的错误信息"

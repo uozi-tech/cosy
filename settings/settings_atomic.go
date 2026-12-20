@@ -3,35 +3,41 @@ package settings
 import (
 	"os"
 	"path/filepath"
-	"sync"
 )
 
-var settingsMu sync.Mutex
-
-func writeAtomically(path string, write func(*os.File) error) (err error) {
-	if err = os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+// writeAtomically replaces the file at path. An existing file keeps its mode, a
+// new one can only be read by its owner, since it holds secrets.
+func writeAtomically(path string, data []byte) (err error) {
+	dir := filepath.Dir(path)
+	if err = os.MkdirAll(dir, 0o755); err != nil {
 		return err
 	}
 
-	tmpPath := path + ".tmp"
-	f, err := os.OpenFile(tmpPath, os.O_CREATE|os.O_TRUNC|os.O_WRONLY, 0o644)
+	// CreateTemp picks a name nobody can guess, so nobody can have put a
+	// symlink there, and creates the file with mode 0600.
+	f, err := os.CreateTemp(dir, filepath.Base(path)+".*.tmp")
 	if err != nil {
 		return err
 	}
 
 	defer func() {
 		if err != nil {
-			_ = os.Remove(tmpPath)
+			_ = f.Close()
+			_ = os.Remove(f.Name())
 		}
 	}()
 
-	if err = write(f); err != nil {
-		_ = f.Close()
+	if info, statErr := os.Stat(path); statErr == nil {
+		if err = f.Chmod(info.Mode().Perm()); err != nil {
+			return err
+		}
+	}
+
+	if _, err = f.Write(data); err != nil {
 		return err
 	}
 
 	if err = f.Sync(); err != nil {
-		_ = f.Close()
 		return err
 	}
 
@@ -39,9 +45,5 @@ func writeAtomically(path string, write func(*os.File) error) (err error) {
 		return err
 	}
 
-	if err = os.Rename(tmpPath, path); err != nil {
-		return err
-	}
-
-	return nil
+	return os.Rename(f.Name(), path)
 }

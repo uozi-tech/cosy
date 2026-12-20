@@ -15,7 +15,7 @@ type LogIntake struct {
 	URL string
 	// Token is the bearer token api-go issued for the stores below. It is
 	// only ever put in the Authorization header.
-	Token             string
+	Token             string `json:"-" protected:"true"`
 	APILogStoreID     string
 	DefaultLogStoreID string
 	Service           string

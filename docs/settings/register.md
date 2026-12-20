@@ -22,7 +22,7 @@ import "github.com/uozi-tech/cosy/settings"
 type Minio struct {
 	Endpoint        string
 	AccessKeyID     string
-	AccessKeySecret string
+	AccessKeySecret string `json:"-" protected:"true"`
 	BucketName      string
 	Secure          bool
 }
@@ -33,6 +33,21 @@ func init() {
 	settings.Register("minio", MinioSettings)
 }
 ```
+
+## 密钥字段
+
+密码、密钥、令牌这类字段建议加上两个 Tag：
+
+- `json:"-"`：通过接口返回配置时（例如 `c.JSON(http.StatusOK, settings.MinioSettings)`）不输出该字段。使用 JSON 配置格式时，该字段仍会以字段名（如 `AccessKeySecret`）从配置文件读取和写入。
+- `protected:"true"`：[保护性填充](./protected-fill)不会修改该字段。
+
+两个 Tag 要一起使用：只有 `json:"-"` 时，从请求绑定的新设置里该字段总是空的，保护性填充会用空值覆盖原来的密钥。
+
+内置配置里的密钥字段自 v1.38.0 起都带有这两个 Tag。
+
+::: warning 注意
+JSON 配置格式只处理配置结构体自身的字段。嵌套在内层结构体中的 `json:"-"` 字段不会被读取和写入，请把密钥放在最外层。
+:::
 
 ## 配置文件示例
 

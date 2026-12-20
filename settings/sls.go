@@ -9,7 +9,7 @@ import (
 
 type SLS struct {
 	AccessKeyId         string
-	AccessKeySecret     string
+	AccessKeySecret     string `json:"-" protected:"true"`
 	EndPoint            string
 	ProjectName         string
 	APILogStoreName     string

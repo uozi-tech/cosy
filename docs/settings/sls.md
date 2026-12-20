@@ -28,6 +28,7 @@ Source = your_application_name
 | `APILogStoreName` | string | ✅ | API 日志库名称 |
 | `DefaultLogStoreName` | string | ✅ | 默认日志库名称 |
 | `Source` | string | ❌ | 日志来源标识，用于区分不同应用 |
+| `FlushTimeoutSeconds` | int | ❌ | 退出时等待日志发送完成的最长时间，默认 5 秒（自 `v1.38.0` 起） |
 
 ## 获取配置信息
 
@@ -61,22 +62,29 @@ Source = your_application_name
 
 ### 最小权限策略
 
-为 RAM 用户配置最小权限策略：
+为 RAM 用户配置最小权限策略。启动时会检查日志库和索引，权限不足时 SLS 会初始化失败，日志只写入控制台和文件。各项权限的用途见 [SLS LogStore 管理](../logger/sls-logstore-management.md#权限要求)。
 
 ```json
 {
-  "Version": "1",
-  "Statement": [
-    {
-      "Effect": "Allow",
-      "Action": [
-        "log:PostLogStoreLogs",
-        "log:GetLogStoreLogs",
-        "log:GetHistograms"
-      ],
-      "Resource": "acs:log:*:*:project/{your-project-name}/logstore/{your-logstore-name}"
-    }
-  ]
+    "Version": "1",
+    "Statement": [
+        {
+            "Effect": "Allow",
+            "Action": [
+                "log:GetLogStore",
+                "log:CreateLogStore",
+                "log:GetIndex",
+                "log:CreateIndex",
+                "log:UpdateIndex",
+                "log:PostLogStoreLogs",
+                "log:GetLogStoreLogs"
+            ],
+            "Resource": [
+                "acs:log:*:*:project/{your-project-name}/logstore/{your-api-logstore-name}",
+                "acs:log:*:*:project/{your-project-name}/logstore/{your-default-logstore-name}"
+            ]
+        }
+    ]
 }
 ```
 
@@ -105,7 +113,7 @@ import (
 
 func main() {
     // 初始化设置
-    settings.InitSettings()
+    settings.Init("app.ini")
 
     // 检查 SLS 是否已启用
     if settings.SLSSettings.Enable() {

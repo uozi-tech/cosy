@@ -9,6 +9,7 @@ import (
 	"uuid"
 
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 )
 
 func TestIntegration(t *testing.T) {
@@ -83,4 +84,67 @@ func TestIntegration(t *testing.T) {
 
 	assert.Equal(time.Date(2024, 6, 19, 0, 0, 0, 0, time.UTC), SonyflakeSettings.StartTime)
 	assert.Equal(int(1), SonyflakeSettings.MachineID)
+}
+
+const testFileName = "app.ini"
+
+// testSection renders one section of string values in the build's format.
+func testSection(name string, values ...[2]string) string {
+	content := "[" + name + "]\n"
+	for _, kv := range values {
+		content += kv[0] + " = " + kv[1] + "\n"
+	}
+	return content
+}
+
+func TestSaveReturnsAnErrorForAnUnsupportedType(t *testing.T) {
+	confPath := useSettings(t, "[app]\nPageSize = 20\n")
+	Init(confPath)
+	Register("unsupported", &struct{ Labels map[string]string }{})
+	t.Cleanup(func() { sections.Delete("unsupported") })
+
+	before := readFile(t, confPath)
+	assert.Error(t, Save())
+	assert.Equal(t, before, readFile(t, confPath))
+}
+
+func TestSaveKeepsWhatItDoesNotKnow(t *testing.T) {
+	confPath := useSettings(t, "; about the app\n[app]\n# how many\nPageSize = 20\nUnknown = kept\n\n[other]\nDir = `C:\\logs\\`\nAlso = kept\n")
+	Init(confPath)
+	AppSettings.PageSize = 30
+	require.NoError(t, Save())
+
+	content := readFile(t, confPath)
+	assert.Contains(t, content, "; about the app")
+	assert.Contains(t, content, "# how many")
+	assert.NotNil(t, Conf)
+	assert.Equal(t, "30", Conf.Section("app").Key("PageSize").Value())
+	assert.Equal(t, "kept", Conf.Section("app").Key("Unknown").Value())
+	assert.Equal(t, `C:\logs\`, Conf.Section("other").Key("Dir").Value())
+	assert.Equal(t, "kept", Conf.Section("other").Key("Also").Value())
+}
+
+func TestSaveWritesEmptiedValues(t *testing.T) {
+	type lists struct {
+		Names []string
+		Title string
+	}
+	section := &lists{}
+	Register("lists", section)
+	t.Cleanup(func() { sections.Delete("lists") })
+
+	confPath := useSettings(t, "[lists]\nNames = a,b\nTitle = one\nTitle = two\n")
+	Init(confPath)
+	assert.Equal(t, lists{Names: []string{"a", "b"}, Title: "one"}, *section)
+
+	section.Names, section.Title = nil, ""
+	require.NoError(t, Save())
+	Init(confPath)
+	assert.Equal(t, lists{}, *section)
+
+	section.Names = []string{"a,b", `c\`}
+	require.NoError(t, Save())
+	section.Names = nil
+	Init(confPath)
+	assert.Equal(t, []string{"a,b", `c\`}, section.Names)
 }

@@ -3,6 +3,7 @@
 package settings
 
 import (
+	"encoding/json"
 	"os"
 	"testing"
 	"time"
@@ -127,4 +128,16 @@ func TestIntegration(t *testing.T) {
 
 	assert.Equal("wx1234567890", wechatSettings["mini_program"].AppID)
 	assert.Equal("wx1234567890", wechatSettings["my"].AppID)
+}
+
+const testFileName = "app.json"
+
+// testSection renders one section of string values in the build's format.
+func testSection(name string, values ...[2]string) string {
+	fields := map[string]string{}
+	for _, kv := range values {
+		fields[kv[0]] = kv[1]
+	}
+	content, _ := json.Marshal(map[string]any{name: fields})
+	return string(content)
 }

@@ -27,10 +27,33 @@ type Server struct {
 	// in the CRUD pipeline and BindAndValid. Prefer exempting single fields
 	// with the notrim rule.
 	DisablePayloadTrim bool `json:"disable_payload_trim"`
+	// TrustedProxies lists the IP addresses and CIDR ranges of the reverse
+	// proxies in front of the server. gin's ClientIP() only believes
+	// X-Forwarded-For and X-Real-IP when one of them sent the request. Empty
+	// trusts nobody, ClientIP() is then always the address of the peer.
+	TrustedProxies []string `json:"trusted_proxies"`
+	// ReadHeaderTimeoutSeconds limits how long a client may take to send the
+	// headers of a request, IdleTimeoutSeconds how long a kept-alive connection
+	// may wait for the next one. 0 uses the built-in defaults (10s and 120s), a
+	// negative value disables the timeout.
+	ReadHeaderTimeoutSeconds int `json:"read_header_timeout_seconds"`
+	IdleTimeoutSeconds       int `json:"idle_timeout_seconds"`
+	// ReadTimeoutSeconds limits how long a client may take to send a whole
+	// request, WriteTimeoutSeconds how long a handler may take to answer it.
+	// Neither is on by default: they cut off slow uploads, and downloads,
+	// server-sent events and other long responses.
+	ReadTimeoutSeconds  int `json:"read_timeout_seconds"`
+	WriteTimeoutSeconds int `json:"write_timeout_seconds"`
 }
 
+// DefaultRunMode is the run mode when nothing sets Server.RunMode. The other
+// modes show clients error details and log SQL with its values, so they have to
+// be asked for.
+const DefaultRunMode = "release"
+
 var ServerSettings = &Server{
-	RunMode: "debug",
+	RunMode:  DefaultRunMode,
+	EnableH2: true,
 }
 
 // DefaultPayloadMaxBytes is the request-body cap applied when
@@ -43,6 +66,17 @@ const DefaultPayloadMaxBytes int64 = 10 << 20 // 10 MiB
 // spends part of that budget before SIGTERM is even delivered; anything the
 // grace period does not cover is taken by SIGKILL instead.
 const DefaultShutdownTimeout = 15 * time.Second
+
+const (
+	// DefaultReadHeaderTimeout is applied when Server.ReadHeaderTimeoutSeconds
+	// is 0.
+	DefaultReadHeaderTimeout = 10 * time.Second
+	// DefaultIdleTimeout is applied when Server.IdleTimeoutSeconds is 0. It is
+	// longer than the 60s for which nginx and most load balancers keep a
+	// connection to the server open: if the server closed it first, a request
+	// they are just sending would fail.
+	DefaultIdleTimeout = 120 * time.Second
+)
 
 // PayloadLimit returns the effective request-body cap in bytes: PayloadMaxBytes
 // when set, DefaultPayloadMaxBytes when 0, and a negative value (no limit)
@@ -65,4 +99,34 @@ func (s *Server) ShutdownTimeout() time.Duration {
 		return time.Duration(s.ShutdownTimeoutSeconds) * time.Second
 	}
 	return DefaultShutdownTimeout
+}
+
+// ReadHeaderTimeout returns the effective limit for reading request headers,
+// negative meaning none.
+func (s *Server) ReadHeaderTimeout() time.Duration {
+	if s.ReadHeaderTimeoutSeconds != 0 {
+		return time.Duration(s.ReadHeaderTimeoutSeconds) * time.Second
+	}
+	return DefaultReadHeaderTimeout
+}
+
+// IdleTimeout returns the effective limit for idle connections, negative
+// meaning none.
+func (s *Server) IdleTimeout() time.Duration {
+	if s.IdleTimeoutSeconds != 0 {
+		return time.Duration(s.IdleTimeoutSeconds) * time.Second
+	}
+	return DefaultIdleTimeout
+}
+
+// ReadTimeout returns the limit for reading a whole request, zero or negative
+// meaning none.
+func (s *Server) ReadTimeout() time.Duration {
+	return time.Duration(s.ReadTimeoutSeconds) * time.Second
+}
+
+// WriteTimeout returns the limit for answering a request, zero or negative
+// meaning none.
+func (s *Server) WriteTimeout() time.Duration {
+	return time.Duration(s.WriteTimeoutSeconds) * time.Second
 }
