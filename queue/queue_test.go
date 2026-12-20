@@ -7,12 +7,15 @@ import (
 	"time"
 
 	"github.com/stretchr/testify/assert"
+	"github.com/uozi-tech/cosy/cuid2"
 	"github.com/uozi-tech/cosy/redis"
 	"github.com/uozi-tech/cosy/settings"
 )
 
 func TestQueue(t *testing.T) {
 	settings.Init("../app.ini")
+	// the fixed names below must not meet those of a concurrent run
+	settings.RedisSettings.Prefix = "test-" + cuid2.Generate()
 	redis.Init()
 
 	t.Run("test New", queueNew)
