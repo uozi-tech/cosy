@@ -6,6 +6,6 @@ import (
 	"github.com/uozi-tech/cosy/model"
 )
 
-func (c *Ctx[T]) GetParamID() model.IDType {
-	return c.Param("id")
+func parseID(s string) (model.IDType, bool) {
+	return parseTextID(s)
 }

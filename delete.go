@@ -19,7 +19,9 @@ func (c *Ctx[T]) Destroy() {
 
 	NewProcessChain(c).
 		SetPrepare(func(ctx *Ctx[T]) {
-			c.ID = c.GetParamID()
+			if !c.loadParamID() {
+				return
+			}
 			if c.permanentlyDelete || cast.ToBool(c.Query("permanent")) {
 				c.Tx = c.Tx.Unscoped()
 			}
@@ -55,7 +57,9 @@ func (c *Ctx[T]) Recover() {
 
 	NewProcessChain(c).
 		SetPrepare(func(ctx *Ctx[T]) {
-			c.ID = c.GetParamID()
+			if !c.loadParamID() {
+				return
+			}
 			c.Tx = c.Tx.Unscoped()
 			if !c.takeRecord(c.applyGormScopes(c.Tx.Session(&gorm.Session{})), &c.Model) {
 				return

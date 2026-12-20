@@ -7,7 +7,9 @@ import (
 func (c *Ctx[T]) Get() {
 	NewProcessChain(c).
 		SetPrepare(func(ctx *Ctx[T]) {
-			c.ID = c.GetParamID()
+			if !c.loadParamID() {
+				return
+			}
 			getHook[T]()(ctx)
 			prepareHook(ctx)
 		}).
