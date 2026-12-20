@@ -15,7 +15,9 @@ import (
 	"github.com/go-playground/validator/v10"
 	"github.com/uozi-tech/cosy/internal/rulecheck"
 	"github.com/uozi-tech/cosy/logger"
+	"github.com/uozi-tech/cosy/model"
 	"github.com/uozi-tech/cosy/valid"
+	"gorm.io/gorm"
 )
 
 type ValidateError struct {
@@ -176,25 +178,70 @@ func (c *Ctx[T]) validate() (errs gin.H) {
 		return
 	}
 
-	if len(c.unique) > 0 {
-		conflicts, err := valid.DbUnique[T](c.Context, c.Payload, c.unique, c.columnMapping)
+	if len(c.unique) == 0 {
+		return nil
+	}
+	conflicts, err := valid.DbUnique[T](c.Context, c.Payload, c.unique, c.columnMapping)
+	if err != nil {
+		c.AbortWithError(err)
+		return nil
+	}
+	return uniqueErrors(conflicts)
+}
+
+func uniqueErrors(keys []string) gin.H {
+	errs := make(gin.H, len(keys))
+	for _, key := range keys {
+		errs[key] = uniqueRule
+	}
+	return errs
+}
+
+// validateWrite is the Validate stage of Create and Modify: the rules, and the
+// unique indexes of the model that span several columns.
+func validateWrite[T any](c *Ctx[T]) {
+	errs := c.validate()
+	if len(errs) == 0 && !c.abort {
+		conflicts, err := valid.DbUniqueTogether[T](c.Context, c.Payload, c.ID, c.columnMapping)
 		if err != nil {
 			c.AbortWithError(err)
 			return
 		}
-		if len(conflicts) > 0 {
-			// rulecheck.ValidateMap returns a nil map when everything passed
-			if errs == nil {
-				errs = make(gin.H, len(conflicts))
-			}
-			for _, v := range conflicts {
-				errs[v] = uniqueRule
-			}
-			return
+		errs = uniqueErrors(conflicts)
+	}
+	if len(errs) > 0 {
+		c.JSON(http.StatusNotAcceptable, NewValidateError(errs))
+		c.Abort()
+	}
+}
+
+// abortWriteError answers an error of the INSERT or UPDATE. Another request may
+// have taken a unique value since it was checked, and some indexes are not
+// checked before: what the database reports is answered like a failed check.
+func (c *Ctx[T]) abortWriteError(err error) {
+	if errs := c.violatedUnique(err); len(errs) > 0 {
+		c.JSON(http.StatusNotAcceptable, NewValidateError(errs))
+		c.Abort()
+		return
+	}
+	c.AbortWithError(err)
+}
+
+// violatedUnique returns the keys of the payload that belong to the violated
+// unique index, or nothing for another error.
+func (c *Ctx[T]) violatedUnique(err error) gin.H {
+	translator, ok := c.Tx.Dialector.(gorm.ErrorTranslator)
+	if !ok || !errors.Is(translator.Translate(err), gorm.ErrDuplicatedKey) {
+		return nil
+	}
+	columns := model.GetResolvedModel[T]().ViolatedIndex(err.Error())
+	errs := make(gin.H)
+	for key := range c.Payload {
+		if slices.Contains(columns, c.resolveColumn(key)) {
+			errs[key] = uniqueRule
 		}
 	}
-
-	return
+	return errs
 }
 
 // dropKeysWithoutRule removes the keys in place rather than rebuilding the map.

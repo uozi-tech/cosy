@@ -21,14 +21,7 @@ func (c *Ctx[T]) Modify() {
 			modifyHook[T]()(c)
 			prepareHook(ctx)
 		}).
-		SetValidate(func(ctx *Ctx[T]) {
-			errs := c.validate()
-			if len(errs) > 0 {
-				c.JSON(http.StatusNotAcceptable, NewValidateError(errs))
-				c.Abort()
-				return
-			}
-		}).
+		SetValidate(validateWrite[T]).
 		SetBeforeDecode(func(ctx *Ctx[T]) {
 			tx := c.applyGormScopes(c.Tx)
 			if err := tx.First(&c.OriginModel, "id = ?", c.ID).Error; err != nil {
@@ -74,7 +67,7 @@ func (c *Ctx[T]) Modify() {
 			}
 
 			if err := c.Tx.Select(fields).Save(&c.Model).Error; err != nil {
-				ctx.AbortWithError(err)
+				ctx.abortWriteError(err)
 				return
 			}
 

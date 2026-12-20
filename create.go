@@ -13,14 +13,7 @@ func (c *Ctx[T]) Create() {
 			createHook[T]()(ctx)
 			prepareHook(ctx)
 		}).
-		SetValidate(func(ctx *Ctx[T]) {
-			errs := c.validate()
-			if len(errs) > 0 {
-				c.JSON(http.StatusNotAcceptable, NewValidateError(errs))
-				c.Abort()
-				return
-			}
-		}).
+		SetValidate(validateWrite[T]).
 		SetBeforeDecode(beforeDecodeHook).
 		SetDecode(func(ctx *Ctx[T]) {
 			if err := map2struct.WeakDecode(c.Payload, &c.Model); err != nil {
@@ -37,7 +30,7 @@ func (c *Ctx[T]) Create() {
 				err = c.Tx.Create(&c.Model).Error
 			}
 			if err != nil {
-				ctx.AbortWithError(err)
+				ctx.abortWriteError(err)
 				return
 			}
 			tx := c.Tx.Preload(clause.Associations)
