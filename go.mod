@@ -28,9 +28,9 @@ require (
 	github.com/spf13/cast v1.10.0
 	github.com/stretchr/testify v1.12.1
 	github.com/ulikunitz/xz v0.5.18
-	github.com/uozi-tech/cosy-driver-mysql v0.2.4
-	github.com/uozi-tech/cosy-driver-postgres v0.2.3
-	github.com/uozi-tech/cosy-driver-sqlite v0.2.2
+	github.com/uozi-tech/cosy-driver-mysql v0.3.0
+	github.com/uozi-tech/cosy-driver-postgres v0.3.0
+	github.com/uozi-tech/cosy-driver-sqlite v0.2.3
 	go.uber.org/zap v1.28.0
 	go.yaml.in/yaml/v4 v4.0.0
 	gopkg.in/ini.v1 v1.68.0
