@@ -124,17 +124,22 @@ func TestDecodeErrorsAreClientErrors(t *testing.T) {
 		for _, mode := range []string{gin.DebugMode, gin.ReleaseMode} {
 			t.Run(name+"/"+mode, func(t *testing.T) {
 				withRunMode(t, mode)
-				context, recorder := newJSONTestContext(t, http.MethodPost, "/models", body)
-				Core[numbersModel](context).SetValidRules(numbersRules).Custom(func(*Ctx[numbersModel]) {
-					t.Error("the callback must not run")
-				})
-				assert.Equal(t, http.StatusBadRequest, recorder.Code)
-				var response map[string]any
-				require.NoError(t, json.Unmarshal(recorder.Body.Bytes(), &response))
-				assert.Len(t, response, 2)
-				assert.EqualValues(t, http.StatusBadRequest, response["code"])
-				assert.Regexp(t, `^1 error\(s\) decoding:\n\n\* `, response["message"])
-				assert.NotContains(t, response["message"], "secret")
+				for action, run := range map[string]func(core *Ctx[numbersModel]){
+					body: func(core *Ctx[numbersModel]) {
+						core.Custom(func(*Ctx[numbersModel]) { t.Error("the callback must not run") })
+					},
+					`{"ids":["1"],"data":` + body + `}`: (*Ctx[numbersModel]).BatchModify,
+				} {
+					context, recorder := newJSONTestContext(t, http.MethodPost, "/models", action)
+					run(Core[numbersModel](context).SetValidRules(numbersRules))
+					assert.Equal(t, http.StatusBadRequest, recorder.Code, action)
+					var response map[string]any
+					require.NoError(t, json.Unmarshal(recorder.Body.Bytes(), &response))
+					assert.Len(t, response, 2)
+					assert.EqualValues(t, http.StatusBadRequest, response["code"])
+					assert.Regexp(t, `^1 error\(s\) decoding:\n\n\* `, response["message"])
+					assert.NotContains(t, response["message"], "secret")
+				}
 			})
 		}
 	}

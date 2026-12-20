@@ -55,10 +55,11 @@ func TestIDIsNeverSQL(t *testing.T) {
 			"destroy in a table":            func(core *tenantCore) { core.SetTable(table).Destroy() },
 			"permanently delete in a table": func(core *tenantCore) { core.SetTable(table).PermanentlyDelete() },
 			"recover in a table":            func(core *tenantCore) { core.SetTable(table).Recover() },
+			"modify":                        func(core *tenantCore) { core.SetValidRules(gin.H{"name": "required"}).Modify() },
 		} {
 			for _, id := range []string{"1=1", "1=0", "1 OR 1=1", "'", "1;SELECT 1", "name LIKE '%'", "id"} {
 				items.handle = action
-				resp := items.request(http.MethodPost, "/items/"+url.PathEscape(id), nil)
+				resp := items.request(http.MethodPost, "/items/"+url.PathEscape(id), gin.H{"name": "changed"})
 				want := http.StatusBadRequest
 				if _, ok := parseID(id); ok {
 					want = http.StatusNotFound // a word may be the id of a record where ids are text

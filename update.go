@@ -17,7 +17,9 @@ func (c *Ctx[T]) SetNextHandler(handler gin.HandlerFunc) *Ctx[T] {
 func (c *Ctx[T]) Modify() {
 	NewProcessChain(c).
 		SetPrepare(func(ctx *Ctx[T]) {
-			c.ID = c.GetParamID()
+			if !c.loadParamID() {
+				return
+			}
 			modifyHook[T]()(c)
 			prepareHook(ctx)
 		}).

@@ -40,7 +40,7 @@ func (c *Ctx[T]) BatchModify() {
 			var batchUpdate batchUpdateStruct[T]
 			err := map2struct.WeakDecode(c.Payload, &batchUpdate)
 			if err != nil {
-				ctx.AbortWithError(err)
+				ctx.abortDecodeError(err)
 				return
 			}
 			c.Model = batchUpdate.Data
@@ -51,11 +51,6 @@ func (c *Ctx[T]) BatchModify() {
 		}).
 		SetBeforeExecute(beforeExecuteHook[T]).
 		SetGormAction(func(ctx *Ctx[T]) {
-			ctx.Tx = ctx.applyGormScopes(ctx.Tx)
-			if c.table != "" {
-				ctx.Tx = ctx.Tx.Table(c.table, c.tableArgs...)
-			}
-
 			fields := c.GetSelectedFields()
 			if len(fields) == 0 {
 				abortEmptyPayload(c)
@@ -66,10 +61,10 @@ func (c *Ctx[T]) BatchModify() {
 			if !ok {
 				return
 			}
-			err := ctx.Tx.Model(&c.Model).Where(c.itemKey+" IN ?", ids).
+			err := ctx.scopedWrite().Model(&c.Model).Where(c.itemKey+" IN ?", ids).
 				Select(fields).Updates(&c.Model).Error
 			if err != nil {
-				ctx.AbortWithError(err)
+				ctx.abortWriteError(err)
 				return
 			}
 		}).
