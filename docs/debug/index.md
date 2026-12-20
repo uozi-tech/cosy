@@ -94,6 +94,8 @@ http://localhost:8080/api/debug/ui/
 - `GET /debug/goroutines/history` - 获取 goroutine 历史记录
 - `GET /debug/goroutines/active` - 获取当前活跃的 goroutine
 
+ID 以 `runtime-` 开头的是 Go 运行时中的 goroutine。自 `v1.38.0` 起，它们在每次请求时现场读取，不再保留：`/debug/goroutines/active` 和 `/debug/monitor` 只包含仍在运行的 goroutine；goroutine 结束后再查询详情，得到的是状态为 `completed` 的提示信息，没有调用栈。
+
 ### 请求监控
 - `GET /debug/requests` - 获取所有请求信息
 - `GET /debug/request/:id` - 获取特定请求详情

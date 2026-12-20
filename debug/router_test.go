@@ -1,9 +1,11 @@
 package debug
 
 import (
+	"encoding/json"
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -12,6 +14,7 @@ import (
 	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"github.com/uozi-tech/cosy/kernel"
 )
 
 var collectedAfterImport bool
@@ -139,4 +142,80 @@ func TestStaticFiles_Headers(t *testing.T) {
 		assert.Equal(t, "SAMEORIGIN", resp.Header.Get("X-Frame-Options"), path)
 		assert.Equal(t, "nosniff", resp.Header.Get("X-Content-Type-Options"), path)
 	}
+}
+
+func getJSON(t *testing.T, server *httptest.Server, path string, target any) {
+	t.Helper()
+	resp, err := http.Get(server.URL + "/debug" + path)
+	require.NoError(t, err)
+	defer resp.Body.Close()
+	require.Equal(t, http.StatusOK, resp.StatusCode, path)
+	require.NoError(t, json.NewDecoder(resp.Body).Decode(target))
+}
+
+// blockedInTest is a goroutine the tests can find by its name.
+func blockedInTest(stop <-chan struct{}) {
+	<-stop
+}
+
+func TestGoroutines_AreNotKept(t *testing.T) {
+	hub, server := startDebugServer(t)
+	stop := make(chan struct{})
+	finished := make(chan struct{})
+	go func() {
+		defer close(finished)
+		blockedInTest(stop)
+	}()
+
+	find := func(path string) string {
+		var list struct {
+			Data []kernel.GoroutineTrace `json:"data"`
+		}
+		getJSON(t, server, path, &list)
+		for i := range list.Data {
+			if strings.Contains(list.Data[i].Stack, "debug.blockedInTest(") {
+				return list.Data[i].ID
+			}
+		}
+		return ""
+	}
+
+	var id string
+	require.Eventually(t, func() bool {
+		id = find("/goroutines")
+		return id != ""
+	}, 5*time.Second, 10*time.Millisecond)
+	assert.Equal(t, id, find("/goroutines?type=active"))
+	assert.Equal(t, id, find("/goroutines/active"))
+	assert.Empty(t, find("/goroutines?type=history"))
+	assert.Empty(t, hub.GetActiveGoroutines(), "listing the goroutines must not keep them")
+
+	var monitor struct {
+		ActiveGoroutines []kernel.GoroutineTrace `json:"active_goroutines"`
+	}
+	getJSON(t, server, "/monitor", &monitor)
+	assert.NotEmpty(t, monitor.ActiveGoroutines)
+
+	var detail kernel.GoroutineTrace
+	getJSON(t, server, "/goroutine/"+id, &detail)
+	assert.Equal(t, id, detail.ID)
+	assert.Contains(t, detail.Stack, "debug.blockedInTest(")
+
+	close(stop)
+	<-finished
+	require.Eventually(t, func() bool { return find("/goroutines") == "" }, 5*time.Second, 10*time.Millisecond)
+	detail = kernel.GoroutineTrace{}
+	getJSON(t, server, "/goroutine/"+id, &detail)
+	assert.Equal(t, "completed", detail.Status)
+	assert.NotContains(t, detail.Stack, "debug.blockedInTest(")
+}
+
+func TestUpdateGoroutine_ForgetsAFinishedGoroutine(t *testing.T) {
+	hub, _ := startDebugServer(t)
+	for _, status := range []string{"Completed", "Failed", "completed", "failed"} {
+		hub.RegisterGoroutine(&kernel.GoroutineTrace{ID: status, Status: "running"}, "")
+		hub.UpdateGoroutine(status, map[string]any{"status": status})
+	}
+	assert.Empty(t, hub.GetActiveGoroutines())
+	assert.Len(t, hub.GetHistoryGoroutines(10), 4)
 }

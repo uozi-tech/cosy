@@ -746,6 +746,25 @@ func handleSystemInfo(c *gin.Context) {
 	c.JSON(http.StatusOK, response)
 }
 
+// enhanceGoroutineTraces converts traces for consistency between the endpoints
+func enhanceGoroutineTraces(traces []*kernel.GoroutineTrace) []*EnhancedGoroutineTrace {
+	enhanced := make([]*EnhancedGoroutineTrace, len(traces))
+	for i, trace := range traces {
+		enhanced[i] = &EnhancedGoroutineTrace{
+			GoroutineTrace: trace,
+			LastHeartbeat:  time.Now().Unix(),
+		}
+	}
+	return enhanced
+}
+
+// activeGoroutines lists the registered goroutines and those of the runtime.
+// The latter are looked up each time: nothing tells when one of them ends, so
+// they must not be kept in the hub.
+func activeGoroutines(hub *MonitorHub) []*EnhancedGoroutineTrace {
+	return append(hub.GetActiveGoroutines(), enhanceGoroutineTraces(parseRuntimeGoroutines())...)
+}
+
 func handleGoroutines(c *gin.Context) {
 	// Parse query parameters
 	var query struct {
@@ -762,19 +781,7 @@ func handleGoroutines(c *gin.Context) {
 		traces = kernel.GetActiveGoroutineTraces()
 
 		// Always add runtime goroutines for complete view (they are also active)
-		runtimeTraces := parseRuntimeGoroutines()
-		traces = append(traces, runtimeTraces...)
-
-		// Store runtime goroutines in MonitorHub for consistent access
-		if hub := GetMonitorHub(); hub != nil {
-			for _, trace := range runtimeTraces {
-				enhanced := &EnhancedGoroutineTrace{
-					GoroutineTrace: trace,
-					LastHeartbeat:  time.Now().Unix(),
-				}
-				hub.activeGoroutines.Store(trace.ID, enhanced)
-			}
-		}
+		traces = append(traces, parseRuntimeGoroutines()...)
 	case "history":
 		// Only return kernel-managed history (runtime goroutines don't have history)
 		traces = kernel.GetHistoryGoroutineTraces()
@@ -783,30 +790,10 @@ func handleGoroutines(c *gin.Context) {
 		traces = kernel.GetAllGoroutineTraces()
 
 		// Always add runtime goroutines for complete view
-		runtimeTraces := parseRuntimeGoroutines()
-		traces = append(traces, runtimeTraces...)
-
-		// Store runtime goroutines in MonitorHub for consistent access
-		if hub := GetMonitorHub(); hub != nil {
-			for _, trace := range runtimeTraces {
-				enhanced := &EnhancedGoroutineTrace{
-					GoroutineTrace: trace,
-					LastHeartbeat:  time.Now().Unix(),
-				}
-				hub.activeGoroutines.Store(trace.ID, enhanced)
-			}
-		}
+		traces = append(traces, parseRuntimeGoroutines()...)
 	}
 
-	// Convert to enhanced goroutine traces for consistency with other endpoints
-	enhancedTraces := make([]*EnhancedGoroutineTrace, len(traces))
-	for i, trace := range traces {
-		enhancedTraces[i] = &EnhancedGoroutineTrace{
-			GoroutineTrace: trace,
-			LastHeartbeat:  time.Now().Unix(),
-		}
-	}
-
+	enhancedTraces := enhanceGoroutineTraces(traces)
 	response := GoroutineListResponse{
 		Data:  enhancedTraces,
 		Total: len(enhancedTraces),
@@ -835,8 +822,15 @@ func handleGoroutineDetail(c *gin.Context) {
 		}
 	}
 
-	// If runtime goroutine not found in MonitorHub, return friendly message
 	if strings.HasPrefix(id, "runtime-") {
+		for _, trace := range enhanceGoroutineTraces(parseRuntimeGoroutines()) {
+			if trace.ID == id {
+				c.JSON(http.StatusOK, trace)
+				return
+			}
+		}
+
+		// The goroutine has ended, return friendly message
 		placeholderTrace := &EnhancedGoroutineTrace{
 			GoroutineTrace: &kernel.GoroutineTrace{
 				ID:        id,
@@ -918,7 +912,7 @@ func handleActiveGoroutines(c *gin.Context) {
 		return
 	}
 
-	traces := hub.GetActiveGoroutines()
+	traces := activeGoroutines(hub)
 	response := GoroutineListResponse{
 		Data:  traces,
 		Total: len(traces),
@@ -1325,7 +1319,7 @@ func handleUnifiedMonitor(c *gin.Context) {
 
 	if query.IncludeGoroutines {
 		if hub != nil {
-			response.ActiveGoroutines = hub.GetActiveGoroutines()
+			response.ActiveGoroutines = activeGoroutines(hub)
 			response.ActiveGoroutinesTotal = len(response.ActiveGoroutines)
 			response.RecentGoroutines = hub.GetHistoryGoroutines(query.Limit)
 			response.RecentGoroutinesTotal = len(response.RecentGoroutines)
