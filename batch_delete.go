@@ -4,8 +4,11 @@ import (
 	"net/http"
 
 	"github.com/gin-gonic/gin"
+	"github.com/samber/lo"
 	"github.com/spf13/cast"
 	"github.com/uozi-tech/cosy/model"
+	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
 )
 
 type batchDeleteStruct[T any] struct {
@@ -40,11 +43,16 @@ func (c *Ctx[T]) BatchDestroy() {
 		}).
 		SetBeforeExecute(beforeExecuteHook).
 		SetGormAction(func(ctx *Ctx[T]) {
-			if cast.ToBool(c.Query("permanent")) || c.permanentlyDelete {
+			if c.permanentlyDelete || cast.ToBool(c.Query("permanent")) {
 				ctx.Tx = ctx.Tx.Unscoped()
 			}
-			ctx.Tx = ctx.applyGormScopes(ctx.Tx)
-			err := ctx.Tx.Delete(&c.OriginModel, toBatchIDs(c.BatchEffectedIDs)).Error
+			// The delete must not change ctx.Tx itself, executed hooks go on using it.
+			ctx.Tx = ctx.Tx.Session(&gorm.Session{})
+			// Not Delete(&c.OriginModel, ids): GORM drops that condition when a
+			// hook has left no ids, and everything in the scopes would go.
+			err := ctx.applyGormScopes(ctx.Tx).
+				Where(clause.IN{Column: clause.PrimaryColumn, Values: lo.ToAnySlice(toBatchIDs(c.BatchEffectedIDs))}).
+				Delete(&c.OriginModel).Error
 			if err != nil {
 				ctx.AbortWithError(err)
 				return
@@ -81,9 +89,9 @@ func (c *Ctx[T]) BatchRecover() {
 		}).
 		SetBeforeExecute(beforeExecuteHook[T]).
 		SetGormAction(func(ctx *Ctx[T]) {
-			ctx.Tx = ctx.Tx.Unscoped()
-			ctx.Tx = ctx.applyGormScopes(ctx.Tx)
-			result := ctx.Tx.Where(c.itemKey+" in ?", toBatchIDs(c.BatchEffectedIDs)).Model(&c.Model)
+			ctx.Tx = ctx.Tx.Unscoped().Session(&gorm.Session{})
+			result := ctx.applyGormScopes(ctx.Tx).
+				Where(c.itemKey+" in ?", toBatchIDs(c.BatchEffectedIDs)).Model(&c.Model)
 
 			var err error
 			resolvedModel := model.GetResolvedModel[T]()
