@@ -1,5 +1,7 @@
 package cosy
 
+import "github.com/uozi-tech/cosy/logger"
+
 // ProcessChain represents a typed, ordered pipeline composed of optional stages.
 //
 // Life cycle (fixed order, any stage may be nil and will be skipped):
@@ -83,85 +85,49 @@ func (c *ProcessChain[T]) SetResponse(fn func(ctx *Ctx[T])) *ProcessChain[T] {
 
 // CreateOrModify executes the process chain for create or modify actions.
 func (c *ProcessChain[T]) CreateOrModify() {
-	chain := []func(ctx *Ctx[T]){
-		c.prepare,
-		c.validate,
-		c.beforeDecode,
-		c.decode,
-		c.beforeExecute,
-		c.gormAction,
-		c.executed,
-	}
-
-	for _, fn := range chain {
-		if fn == nil {
-			continue
-		}
-		fn(c.core)
-		if c.core.abort {
-			break
-		}
-	}
-
-	if c.core.useTransaction {
-		c.core.Tx.Commit()
-	}
-
-	if c.core.abort == false && c.response != nil {
-		c.response(c.core)
-	}
+	c.run(c.prepare, c.validate, c.beforeDecode, c.decode, c.beforeExecute, c.gormAction, c.executed)
 }
 
 // GetOrGetList executes the process chain for get or get list actions.
 func (c *ProcessChain[T]) GetOrGetList() {
-	chain := []func(ctx *Ctx[T]){
-		c.prepare,
-		c.beforeExecute,
-		c.gormAction,
-		c.executed,
-	}
-
-	for _, fn := range chain {
-		if fn == nil {
-			continue
-		}
-		fn(c.core)
-		if c.core.abort {
-			break
-		}
-	}
-
-	if c.core.abort == false && c.response != nil {
-		c.response(c.core)
-	}
+	c.run(c.prepare, c.beforeExecute, c.gormAction, c.executed)
 }
 
 // DestroyOrRecover executes the process chain for delete or recover actions. Like CreateOrModify, the
 // Executed stage runs after the GORM action inside the same transaction (when one is used), so an executed hook
 // that aborts rolls the delete / recover back.
 func (c *ProcessChain[T]) DestroyOrRecover() {
-	chain := []func(ctx *Ctx[T]){
-		c.prepare,
-		c.beforeExecute,
-		c.gormAction,
-		c.executed,
-	}
+	c.run(c.prepare, c.beforeExecute, c.gormAction, c.executed)
+}
 
-	for _, fn := range chain {
-		if fn == nil {
+// run executes the stages in order until one aborts. Otherwise it commits the transaction, if there is one, and
+// responds.
+func (c *ProcessChain[T]) run(stages ...func(ctx *Ctx[T])) {
+	// Covers a stage that panics: the connection of an open transaction does not return to the pool by itself,
+	// because queries are detached from the request by default (see model.RequestContext).
+	defer c.core.RollbackTransaction()
+
+	for _, stage := range stages {
+		if stage == nil {
 			continue
 		}
-		fn(c.core)
+		stage(c.core)
 		if c.core.abort {
-			break
+			return
 		}
 	}
 
-	if c.core.useTransaction {
-		c.core.Tx.Commit()
+	if err := c.core.commitTransaction(); err != nil {
+		if c.core.Writer.Written() {
+			// The callback of Custom has answered before the commit.
+			logger.NewSessionLogger(c.core.Context).Errorf("failed to commit after the response was sent: %v", err)
+			return
+		}
+		c.core.AbortWithError(err)
+		return
 	}
 
-	if c.core.abort == false && c.response != nil {
+	if c.response != nil {
 		c.response(c.core)
 	}
 }

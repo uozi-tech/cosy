@@ -21,6 +21,7 @@ type Ctx[T any] struct {
 	// Pointer-heavy fields
 	*gin.Context
 	Tx          *gorm.DB
+	transaction *gorm.DB // begun by WithTransaction; hooks may replace Tx
 	nextHandler *gin.HandlerFunc
 	listService *ListService[T]
 
@@ -56,6 +57,7 @@ type Ctx[T any] struct {
 
 	// Packed bools at the end to avoid repeated padding
 	useTransaction           bool
+	transactionEnded         bool
 	abort                    bool
 	skipAssociationsOnCreate bool
 	permanentlyDelete        bool
@@ -226,9 +228,14 @@ func (c *Ctx[T]) WithoutSortOrder() *Ctx[T] {
 	return c
 }
 
-// WithTransaction use transaction for "create" and "update"
+// WithTransaction runs the action in a transaction. It is committed after the
+// executed hooks, and rolled back when a stage aborts or panics.
 func (c *Ctx[T]) WithTransaction() *Ctx[T] {
+	if c.useTransaction {
+		return c
+	}
 	c.useTransaction = true
-	c.Tx = c.Tx.Begin()
+	c.transaction = c.Tx.Begin()
+	c.Tx = c.transaction
 	return c
 }
