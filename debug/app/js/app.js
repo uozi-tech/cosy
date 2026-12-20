@@ -967,17 +967,17 @@
     _update: function () {
       var ws = WS.systemStats, d = this.data || {};
       var mem = (ws.system_stats && ws.system_stats.memory_usage) || (d.memory && d.memory.alloc) || 0;
-      var cpu = (ws.system_stats && ws.system_stats.cpu_usage) || 0;
       var activeG = (ws.goroutine_stats && ws.goroutine_stats.active_count) || (d.goroutines && d.goroutines.total) || 0;
       var totalG = (ws.goroutine_stats && ws.goroutine_stats.total_count) || (d.goroutines && d.goroutines.total) || 0;
       var uptime = (ws.system_stats && ws.system_stats.uptime) || (d.startup_time && d.timestamp ? d.timestamp - d.startup_time : 0);
       var totalReq = (ws.request_stats && ws.request_stats.total_requests) || 0;
-      var successRate = (ws.request_stats && ws.request_stats.success_rate) || 0;
+      var completed = (ws.request_stats && ws.request_stats.completed_requests) || 0;
+      var finished = completed + ((ws.request_stats && ws.request_stats.failed_requests) || 0);
+      var successRate = finished ? completed / finished * 100 : 0;
       var memPct = Math.min((mem / (1024 * 1024 * 1024 * 8)) * 100, 100).toFixed(1);
 
       document.getElementById('sys-stats').innerHTML =
         this._statCard('bi-database text-purple', '内存使用', Fmt.bytes(mem), '<div class="progress mt-1" style="height:4px"><div class="progress-bar bg-purple" style="width:' + memPct + '%"></div></div>') +
-        this._statCard('bi-lightning-charge text-warning', 'CPU使用率', cpu.toFixed(2) + '%', '<div class="progress mt-1" style="height:4px"><div class="progress-bar bg-warning" style="width:' + cpu + '%"></div></div>') +
         this._statCard('bi-lightning-charge text-primary', '活跃协程', Fmt.number(activeG), '<small class="text-muted">总计: ' + Fmt.number(totalG) + '</small>') +
         this._statCard('bi-clock text-success', '运行时间', Fmt.duration(uptime * 1000), '<small class="text-muted">启动: ' + Fmt.dateTime(d.startup_time || Date.now()) + '</small>');
 
@@ -997,7 +997,6 @@
         '<div class="card-header">运行时统计</div><div class="card-body p-0">' +
         '<table class="table table-sm mb-0"><thead><tr><th>指标</th><th>当前值</th></tr></thead><tbody>' +
         '<tr><td>内存使用</td><td>' + Fmt.bytes(mem) + '</td></tr>' +
-        '<tr><td>CPU使用率</td><td>' + cpu.toFixed(2) + '%</td></tr>' +
         '<tr><td>活跃协程数</td><td>' + Fmt.number(activeG) + '</td></tr>' +
         '<tr><td>运行时间</td><td>' + Fmt.duration(uptime * 1000) + '</td></tr>' +
         '<tr><td>总请求数</td><td>' + Fmt.number(totalReq) + '</td></tr>' +
@@ -1006,7 +1005,7 @@
         '</tbody></table></div>';
     },
     _statCard: function (icon, label, value, extra) {
-      return '<div class="col-sm-6 col-lg-3"><div class="card stat-card"><div class="card-body">' +
+      return '<div class="col-sm-6 col-lg-4"><div class="card stat-card"><div class="card-body">' +
         '<div class="d-flex align-items-center gap-3"><i class="bi ' + icon + ' stat-icon"></i><div><div class="stat-value">' + esc(value) + '</div><div class="stat-label">' + esc(label) + '</div></div></div>' +
         (extra || '') + '</div></div></div>';
     }

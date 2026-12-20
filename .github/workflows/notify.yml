@@ -17,12 +17,7 @@ jobs:
       - name: Get Commit/PR Info
         id: info
         run: |
-          if [ "${{ github.event.workflow_run.event }}" == "push" ]; then
-            echo "Author=${{ github.event.workflow_run.actor.login }}" >> $GITHUB_ENV
-          elif [ "${{ github.event.workflow_run.event }}" == "pull_request" ]; then
-            echo "Author=${{ github.event.workflow_run.event.pull_request.user.login }}" >> $GITHUB_ENV
-          fi
-
+          echo "Author=${{ github.event.workflow_run.actor.login }}" >> $GITHUB_ENV
           echo "WORKFLOW_NAME=${{ github.event.workflow_run.name }}" >> $GITHUB_ENV
 
       - name: Set Notification Title
@@ -46,7 +41,7 @@ jobs:
 
             > Repository: **${{ github.repository }}**
             > Event: ${{ github.event.workflow_run.event }}
-            > Branch: ${{ github.event.workflow_run.head_branch }}
+            > Branch: ${{ github.event.workflow_run.head_repository.full_name == github.repository && github.event.workflow_run.head_branch || 'fork' }}
             > Author: ${{ env.Author }}
-            > Message: ${{ github.event.workflow_run.event == 'push' && github.event.workflow_run.head_commit.message || github.event.workflow_run.event == 'pull_request' && github.event.workflow_run.event.pull_request.title }}
+            > Message: ${{ github.event.workflow_run.head_repository.full_name == github.repository && github.event.workflow_run.display_title || 'from a fork, see the details' }}
             > Detail: [查看详情](${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.event.workflow_run.id }})
