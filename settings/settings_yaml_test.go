@@ -4,6 +4,8 @@ package settings
 
 import (
 	"os"
+	"strconv"
+	"strings"
 	"testing"
 	"time"
 	"uuid"
@@ -110,4 +112,15 @@ func TestIntegration(t *testing.T) {
 
 	assert.Equal("wx1234567890", wechatSettings["mini_program"].AppID)
 	assert.Equal("wx1234567890", wechatSettings["my"].AppID)
+}
+
+const testFileName = "app.yaml"
+
+// testSection renders one section of string values in the build's format.
+func testSection(name string, values ...[2]string) string {
+	content := name + ":\n"
+	for _, kv := range values {
+		content += "  " + strings.ToLower(kv[0]) + ": " + strconv.Quote(kv[1]) + "\n"
+	}
+	return content
 }
