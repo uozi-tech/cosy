@@ -14,7 +14,9 @@ import (
 )
 
 var (
-	logger          atomic.Pointer[zap.SugaredLogger]
+	logger atomic.Pointer[zap.SugaredLogger]
+	// localLogger writes to the console and the log files only.
+	localLogger     atomic.Pointer[zap.SugaredLogger]
 	loggerLifecycle sync.Mutex
 )
 
@@ -59,7 +61,8 @@ func init() {
 	}
 
 	core := zapcore.NewTee(cores...)
-	logger.Store(zap.New(core, zap.AddCaller()).WithOptions(zap.AddCallerSkip(1)).Sugar())
+	localLogger.Store(zap.New(core, zap.AddCaller()).WithOptions(zap.AddCallerSkip(1)).Sugar())
+	logger.Store(localLogger.Load())
 }
 
 // Init initializes the logger with the given mode and overrides the basic logger configuration.
@@ -127,7 +130,8 @@ func Init(mode string) {
 
 	// Initialize enhanced logger (console + file only)
 	core := zapcore.NewTee(cores...)
-	logger.Store(zap.New(core, zap.AddCaller()).WithOptions(zap.AddCallerSkip(1)).Sugar())
+	localLogger.Store(zap.New(core, zap.AddCaller()).WithOptions(zap.AddCallerSkip(1)).Sugar())
+	logger.Store(localLogger.Load())
 
 	// Now add SLS support if enabled
 	if settings.SLSSettings.Enable() {
@@ -179,21 +183,27 @@ func addSLSSupport(mode string, highPriority, lowPriority zap.LevelEnablerFunc) 
 	replaceDefaultSLSWriter(slsWriter)
 }
 
-// Sync flushes any buffered log entries. It also closes every log
-// destination, the direct writer's included, after sending what they hold
-// within [log_intake] FlushTimeoutSeconds.
+// Sync flushes any buffered log entries. It also closes the SLS producers and
+// every log destination, the direct writer's included, after sending what they
+// hold within FlushTimeoutSeconds of [sls] and [log_intake]. Call it once the
+// server has drained, as the last thing before the process exits.
 func Sync() {
 	loggerLifecycle.Lock()
 	defer loggerLifecycle.Unlock()
 	// Audit records of the last requests are still being built after the
-	// server has drained; give them part of the flush budget to reach the
-	// destinations before those close. SLS alone keeps its old behavior.
+	// server has drained; give them part of the flush budget to reach SLS and
+	// the destinations before those close.
 	if hasAuditDestinations() {
 		waitForAudits(flushTimeout() / 2)
+	} else if GetAuditProducer() != nil {
+		waitForAudits(settings.SLSSettings.FlushTimeout() / 2)
 	}
 	_ = GetLogger().Sync()
-	closeDefaultSLSWriter()
-	stopLogIntakeLocked(true)
+	var closing sync.WaitGroup
+	closing.Go(closeDefaultSLSWriter)
+	closing.Go(func() { closeSLSProducer(auditProducer.Swap(nil)) })
+	closing.Go(func() { stopLogIntakeLocked(true) })
+	closing.Wait()
 }
 
 // GetLogger returns the logger.
