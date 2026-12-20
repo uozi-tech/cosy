@@ -4,8 +4,10 @@ import (
 	"net/http"
 
 	"github.com/gin-gonic/gin"
-	"github.com/spf13/cast"
+	"github.com/samber/lo"
 	"github.com/uozi-tech/cosy/model"
+	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
 )
 
 type batchDeleteStruct[T any] struct {
@@ -36,15 +38,27 @@ func (c *Ctx[T]) BatchDestroy() {
 				c.Abort()
 				return
 			}
+			if _, ok := c.batchIDs(); !ok {
+				return
+			}
 			prepareHook(ctx)
 		}).
 		SetBeforeExecute(beforeExecuteHook).
 		SetGormAction(func(ctx *Ctx[T]) {
-			if cast.ToBool(c.Query("permanent")) || c.permanentlyDelete {
+			ids, ok := c.batchIDs()
+			if !ok {
+				return
+			}
+			if c.deletesPermanently() {
 				ctx.Tx = ctx.Tx.Unscoped()
 			}
-			ctx.Tx = ctx.applyGormScopes(ctx.Tx)
-			err := ctx.Tx.Delete(&c.OriginModel, toBatchIDs(c.BatchEffectedIDs)).Error
+			// The delete must not change ctx.Tx itself, executed hooks go on using it.
+			ctx.Tx = ctx.Tx.Session(&gorm.Session{})
+			// Not Delete(&c.OriginModel, ids): GORM drops that condition when a
+			// hook has left no ids, and everything in the scopes would go.
+			err := ctx.applyGormScopes(ctx.Tx).
+				Where(clause.IN{Column: clause.PrimaryColumn, Values: lo.ToAnySlice(ids)}).
+				Delete(&c.OriginModel).Error
 			if err != nil {
 				ctx.AbortWithError(err)
 				return
@@ -77,13 +91,20 @@ func (c *Ctx[T]) BatchRecover() {
 				c.Abort()
 				return
 			}
+			if _, ok := c.batchIDs(); !ok {
+				return
+			}
 			prepareHook(ctx)
 		}).
 		SetBeforeExecute(beforeExecuteHook[T]).
 		SetGormAction(func(ctx *Ctx[T]) {
-			ctx.Tx = ctx.Tx.Unscoped()
-			ctx.Tx = ctx.applyGormScopes(ctx.Tx)
-			result := ctx.Tx.Where(c.itemKey+" in ?", toBatchIDs(c.BatchEffectedIDs)).Model(&c.Model)
+			ids, ok := c.batchIDs()
+			if !ok {
+				return
+			}
+			ctx.Tx = ctx.Tx.Unscoped().Session(&gorm.Session{})
+			result := ctx.applyGormScopes(ctx.Tx).
+				Where(c.itemKey+" in ?", ids).Model(&c.Model)
 
 			var err error
 			resolvedModel := model.GetResolvedModel[T]()
@@ -104,4 +125,15 @@ func (c *Ctx[T]) BatchRecover() {
 			ctx.JSON(http.StatusNoContent, nil)
 		}).
 		DestroyOrRecover()
+}
+
+// batchIDs returns the ids of a batch. It answers 406 and returns false if one
+// of them is malformed.
+func (c *Ctx[T]) batchIDs() ([]model.IDType, bool) {
+	ids, ok := toBatchIDs(c.BatchEffectedIDs)
+	if !ok {
+		c.JSON(http.StatusNotAcceptable, NewValidateError(gin.H{"ids": "invalid"}))
+		c.Abort()
+	}
+	return ids, ok
 }

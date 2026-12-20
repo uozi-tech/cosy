@@ -50,10 +50,10 @@ func TestDestroyRecoverExecutedHookAndTrashList(t *testing.T) {
 				}).Recover()
 			})
 			g.GET("/trash_items", func(c *gin.Context) {
-				Core[TrashItem](c).PagingList()
+				Core[TrashItem](c).AllowTrash().PagingList()
 			})
 			g.GET("/reserved_items", func(c *gin.Context) {
-				Core[TrashItem](c).SetTable(reservedTable).PagingList()
+				Core[TrashItem](c).SetTable(reservedTable).AllowTrash().PagingList()
 			})
 
 			item := &TrashItem{Name: "kept"}
@@ -61,7 +61,7 @@ func TestDestroyRecoverExecutedHookAndTrashList(t *testing.T) {
 			id := cast.ToString(item.ID)
 			deletedAt := func() *gorm.DeletedAt {
 				var got TrashItem
-				require.NoError(t, db.Unscoped().First(&got, item.ID).Error)
+				require.NoError(t, db.Unscoped().First(&got, "id = ?", item.ID).Error)
 				return got.DeletedAt
 			}
 			client := instance.GetClient()

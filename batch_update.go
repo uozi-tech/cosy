@@ -45,6 +45,9 @@ func (c *Ctx[T]) BatchModify() {
 			}
 			c.Model = batchUpdate.Data
 			c.BatchEffectedIDs = batchUpdate.IDs
+			if _, ok := c.batchIDs(); !ok {
+				return
+			}
 		}).
 		SetBeforeExecute(beforeExecuteHook[T]).
 		SetGormAction(func(ctx *Ctx[T]) {
@@ -59,7 +62,11 @@ func (c *Ctx[T]) BatchModify() {
 				return
 			}
 
-			err := ctx.Tx.Model(&c.Model).Where(c.itemKey+" IN ?", toBatchIDs(c.BatchEffectedIDs)).
+			ids, ok := c.batchIDs()
+			if !ok {
+				return
+			}
+			err := ctx.Tx.Model(&c.Model).Where(c.itemKey+" IN ?", ids).
 				Select(fields).Updates(&c.Model).Error
 			if err != nil {
 				ctx.AbortWithError(err)

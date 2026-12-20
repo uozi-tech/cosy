@@ -62,20 +62,14 @@ func (c *Ctx[T]) SetInWithKey(value string, key string) *Ctx[T] {
 }
 
 func (c *Ctx[T]) SetOrFussy(keys ...string) *Ctx[T] {
+	c.addOrFilters()
 	c.listService.orFussy = append(c.listService.orFussy, keys...)
-	cols := c.resolveFilterColumns(keys...)
-	c.gormScopes = append(c.gormScopes, func(tx *gorm.DB) *gorm.DB {
-		return filter.QueryToOrFussySearch(c.Context, tx, cols...)
-	})
 	return c
 }
 
 func (c *Ctx[T]) SetOrEqual(keys ...string) *Ctx[T] {
+	c.addOrFilters()
 	c.listService.orEq = append(c.listService.orEq, keys...)
-	cols := c.resolveFilterColumns(keys...)
-	c.gormScopes = append(c.gormScopes, func(tx *gorm.DB) *gorm.DB {
-		return filter.QueryToOrEqualSearch(c.Context, tx, cols...)
-	})
 	return c
 }
 
@@ -97,16 +91,26 @@ func (c *Ctx[T]) SetBetweenWithKey(value string, key string) *Ctx[T] {
 }
 
 func (c *Ctx[T]) SetOrIn(keys ...string) *Ctx[T] {
+	c.addOrFilters()
 	c.listService.orIn = append(c.listService.orIn, keys...)
-	cols := c.resolveFilterColumns(keys...)
-	c.gormScopes = append(c.gormScopes, func(tx *gorm.DB) *gorm.DB {
-		return filter.QueryToOrInSearch(c.Context, tx, cols...)
-	})
 	return c
 }
 
+// addOrFilters registers the scope for the keys of SetOrEqual, SetOrIn and
+// SetOrFussy. It is one for all of them, because they form one condition.
+func (c *Ctx[T]) addOrFilters() {
+	l := c.listService
+	if len(l.orEq)+len(l.orIn)+len(l.orFussy) > 0 {
+		return
+	}
+	c.gormScopes = append(c.gormScopes, func(tx *gorm.DB) *gorm.DB {
+		return filter.QueryToOrSearch(c.Context, tx, c.resolveFilterColumns(l.orEq...),
+			c.resolveFilterColumns(l.orIn...), c.resolveFilterColumns(l.orFussy...))
+	})
+}
+
 func (c *Ctx[T]) SetCustomFilter(key string, filterName string) *Ctx[T] {
-	customFilter := filter.FilterMap[filterName]
+	customFilter := filter.GetFilter(filterName)
 	if customFilter == nil {
 		logger.Errorf("Filter not found: %s", filterName)
 		return c

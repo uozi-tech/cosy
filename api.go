@@ -30,6 +30,8 @@ type ICurd[T any] interface {
 	WithoutDestroy() ICurd[T]
 	WithoutRecover() ICurd[T]
 	WithReadonly() ICurd[T]
+	AllowPermanentDelete() ICurd[T]
+	AllowTrash() ICurd[T]
 	InitRouter(*gin.RouterGroup, ...gin.HandlerFunc)
 }
 
@@ -54,6 +56,8 @@ type Curd[T any] struct {
 	modifyEnabled  bool
 	destroyEnabled bool
 	recoverEnabled bool
+	allowPermanent bool
+	allowTrash     bool
 }
 
 // Api returns a new instance of Curd
@@ -180,6 +184,9 @@ func (c *Curd[T]) GetList() (h []gin.HandlerFunc) {
 	}
 	h = append(h, func(ginCtx *gin.Context) {
 		core := Core[T](ginCtx)
+		if c.allowTrash {
+			core.AllowTrash()
+		}
 		core.PrepareHook(c.getListHook...)
 		core.PagingList()
 	})
@@ -213,6 +220,9 @@ func (c *Curd[T]) Destroy() (h []gin.HandlerFunc) {
 	h = append(h, c.beforeDestroy...)
 	h = append(h, func(ginCtx *gin.Context) {
 		core := Core[T](ginCtx)
+		if c.allowPermanent {
+			core.AllowPermanentDelete()
+		}
 		core.PrepareHook(c.destroyHook...)
 		core.Destroy()
 	})
@@ -272,5 +282,19 @@ func (c *Curd[T]) WithReadonly() ICurd[T] {
 	c.modifyEnabled = false
 	c.destroyEnabled = false
 	c.recoverEnabled = false
+	return c
+}
+
+// AllowPermanentDelete lets the client delete an item for good with
+// ?permanent=true on the delete item route
+func (c *Curd[T]) AllowPermanentDelete() ICurd[T] {
+	c.allowPermanent = true
+	return c
+}
+
+// AllowTrash lets the client list the deleted items with ?trash=true on the get
+// items list route
+func (c *Curd[T]) AllowTrash() ICurd[T] {
+	c.allowTrash = true
 	return c
 }

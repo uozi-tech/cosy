@@ -3,7 +3,7 @@ package cosy
 import (
 	"net/http"
 
-	"github.com/uozi-tech/cosy/model"
+	"github.com/gin-gonic/gin"
 	"gorm.io/gorm"
 )
 
@@ -14,35 +14,55 @@ func (c *Ctx[T]) UpdateOrder() {
 		AffectedIDs []any `json:"affected_ids"`
 	}
 
-	if !BindAndValid(c.Context, &json) {
-		return
-	}
+	NewProcessChain(c).
+		SetPrepare(func(ctx *Ctx[T]) {
+			if !BindAndValid(c.Context, &json) {
+				c.Abort()
+				return
+			}
+			errs := make(gin.H)
+			switch json.TargetID.(type) {
+			case string, float64:
+			default:
+				errs["target_id"] = "invalid"
+			}
+			if rule := checkBatchIDs(json.AffectedIDs); rule != "" {
+				errs["affected_ids"] = rule
+			}
+			if len(errs) > 0 {
+				c.JSON(http.StatusNotAcceptable, NewValidateError(errs))
+				c.Abort()
+				return
+			}
+			// Either both updates take effect or none.
+			c.WithTransaction()
+			prepareHook(ctx)
+		}).
+		SetBeforeExecute(beforeExecuteHook).
+		SetGormAction(func(ctx *Ctx[T]) {
+			affectedLen := len(json.AffectedIDs)
 
-	affectedLen := len(json.AffectedIDs)
+			// update target
+			err := c.scopedWrite().Model(&c.Model).Where("id = ?", json.TargetID).
+				Update("order_id", gorm.Expr("order_id + ?", affectedLen*(-json.Direction))).Error
 
-	db := model.UseDB(c.Context)
+			if err != nil {
+				ctx.AbortWithError(err)
+				return
+			}
 
-	if c.table != "" {
-		db = db.Table(c.table, c.tableArgs...)
-	}
+			// update affected
+			err = c.scopedWrite().Model(&c.Model).Where("id in ?", json.AffectedIDs).
+				Update("order_id", gorm.Expr("order_id + ?", json.Direction)).Error
 
-	// update target
-	err := db.Model(&c.Model).Where("id = ?", json.TargetID).
-		Update("order_id", gorm.Expr("order_id + ?", affectedLen*(-json.Direction))).Error
-
-	if err != nil {
-		errHandler(c.Context, err)
-		return
-	}
-
-	// update affected
-	err = db.Model(&c.Model).Where("id in ?", json.AffectedIDs).
-		Update("order_id", gorm.Expr("order_id + ?", json.Direction)).Error
-
-	if err != nil {
-		errHandler(c.Context, err)
-		return
-	}
-
-	c.JSON(http.StatusOK, json)
+			if err != nil {
+				ctx.AbortWithError(err)
+				return
+			}
+		}).
+		SetExecuted(executedHook).
+		SetResponse(func(ctx *Ctx[T]) {
+			c.JSON(http.StatusOK, json)
+		}).
+		CreateOrModify()
 }

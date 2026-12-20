@@ -91,7 +91,7 @@ func TestApi(t *testing.T) {
 				if c.Query("test_gorm_scope") == "true" {
 					c.GormScope(func(tx *gorm.DB) *gorm.DB {
 						a = 2
-						return tx.Where("id = ?", 2)
+						return tx.Where("id = ?", "2") // the column is text with some id types
 					}).ExecutedHook(func(ctx *Ctx[User]) {
 						assert.Equal(t, 2, a)
 					})

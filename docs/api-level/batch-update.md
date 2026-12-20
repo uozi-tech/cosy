@@ -186,5 +186,34 @@ ctx.GetSelectedFields() []string
 前端传递的需要修改的 ID 列表，可以在 BeforeExecuteHook 和 ExecutedHook 中使用。
 
 ```go
-ctx.BatchEffectedIDs []uint64
+ctx.BatchEffectedIDs []string
 ```
+
+## 调整顺序
+
+`UpdateOrder()` 用于拖动排序，模型需要有 `order_id` 列。
+
+```go
+func UpdateUserOrder(c *gin.Context) {
+   cosy.Core[model.User](c).UpdateOrder()
+}
+```
+
+请求体：
+
+```json
+{
+  "target_id": "3",
+  "direction": 1,
+  "affected_ids": ["1", "2"]
+}
+```
+
+`affected_ids` 中的记录移动 `direction`（`1` 或 `-1`），`target_id` 指定的记录向相反方向移动 `affected_ids` 的数量。
+
+自 `v1.38.0` 起：
+
+- 两次更新在同一个事务中执行，任意一次失败都会回滚。
+- 应用 `GormScope`，范围外的记录不会被修改。
+- 执行 `PrepareHook`、`BeforeExecuteHook` 和 `ExecutedHook`，之前注册的钩子不会执行。
+- `target_id` 必须是字符串或数字，`affected_ids` 的每一项也是如此，并且最多 65000 个，否则返回 406。

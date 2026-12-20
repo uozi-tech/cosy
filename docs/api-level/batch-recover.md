@@ -26,13 +26,13 @@ func BatchRecoverUser(c *gin.Context) {
 ### 通过 ID 数组恢复
 ```json
 {
-  "ids": [1, 2, 3, 4, 5]
+  "ids": ["1", "2", "3", "4", "5"]
 }
 ```
 
 ### 通过自定义主键列
 可以通过 `SetItemKey("uuid")` 修改用于 SQL 条件的列名（例如从 `id` 改为 `uuid`）。
-注意：请求体的字段名始终为 `ids`，不会因列名变化而改变。
+注意：请求体的字段名始终为 `ids`，不会因列名变化而改变。默认构建和 `sonyflake_str` 构建会把 `ids` 转换为整数，所以只能使用整数列；自 `v1.38.0` 起，不是整数的值返回 406（之前会被当作 0）。
 
 ```go
 func BatchRecoverUser(c *gin.Context) {
@@ -122,6 +122,8 @@ func BatchRecoverUser(c *gin.Context) {
 }
 ```
 
+自 `v1.38.0` 起，提交事务失败时接口会返回错误，而不是成功。
+
 ## 响应状态
 
 成功时返回 **204 No Content**，响应体为空。
@@ -198,5 +200,5 @@ flowchart TD
 前端传递的 ID 列表，可以在 BeforeExecuteHook 和 ExecutedHook 中使用。
 
 ```go
-ctx.BatchEffectedIDs []uint64
+ctx.BatchEffectedIDs []string
 ```
