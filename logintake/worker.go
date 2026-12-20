@@ -445,6 +445,7 @@ func (s *Stream) spill() (done bool) {
 				s.diag.limited("spill", "could not spool %d lines, dropped: %v", len(b.lines), err)
 				s.noteDropped(&s.dropSpool, int64(len(b.lines)))
 			}
+			b = memBatch{}
 		}
 	}
 }
