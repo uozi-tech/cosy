@@ -28,6 +28,7 @@ const (
 	CosyLogBufferKey       = "cosy_log_buffer"
 	CosyRequestIDKey       = "cosy_request_id"
 	CosySkipAuditKey       = "cosy_skip_audit"
+	CosySkipAuditBodyKey   = "cosy_skip_audit_body"
 	maxAuditBodyBufferSize = 64 * 1024
 	// CosySessionLoggerKey is the key for storing the session logger in a gin.Context
 	CosySessionLoggerKey = "cosy_session_logger"
@@ -184,8 +185,9 @@ func shouldCaptureRequestBody(contentType string) bool {
 }
 
 // auditBody is a captured body and what a record says about the rest of it.
+// The text is masked only when the record is built, the note never.
 type auditBody struct {
-	text, note string
+	text, contentType, note string
 }
 
 func skippedBody(reason string) auditBody {
@@ -193,12 +195,12 @@ func skippedBody(reason string) auditBody {
 }
 
 func newAuditBody(buf *limitedBuffer, header http.Header) auditBody {
-	body := auditBody{text: buf.String()}
+	body := auditBody{text: buf.String(), contentType: header.Get("Content-Type")}
 	if buf.truncated {
 		body.text = trimCutRune(body.text)
 		body.note = " [truncated]"
 	}
-	// A compressed body is of no use in a record. The header alone does not
+	// Nothing can be masked in a compressed body. The header alone does not
 	// tell: a compressing middleware outside this one sets it as well.
 	if encoding := header.Get("Content-Encoding"); encoding != "" && !utf8.ValidString(body.text) {
 		return skippedBody("Content-Encoding " + encoding)
@@ -219,6 +221,10 @@ func trimCutRune(s string) string {
 	return s
 }
 
+func (b auditBody) masked(m *auditMask) string {
+	return m.body(b.text, b.contentType) + b.note
+}
+
 // SkipAuditMiddleware marks the request to skip audit logging
 func SkipAuditMiddleware() gin.HandlerFunc {
 	return func(c *gin.Context) {
@@ -227,8 +233,18 @@ func SkipAuditMiddleware() gin.HandlerFunc {
 	}
 }
 
-// AuditMiddleware records every request. logMapHandler, which may be nil, can
-// change the record before it goes to the monitor, the audit destinations and
+// SkipAuditBodyMiddleware keeps the request and response bodies of a route out
+// of its audit records; everything else is still recorded.
+func SkipAuditBodyMiddleware() gin.HandlerFunc {
+	return func(c *gin.Context) {
+		c.Set(CosySkipAuditBodyKey, true)
+		c.Next()
+	}
+}
+
+// AuditMiddleware records every request. Credentials are masked by the
+// AuditMaskRules before logMapHandler, which may be nil, sees the record and
+// can change it; the result goes to the monitor, the audit destinations and
 // SLS.
 func AuditMiddleware(logMapHandler func(*gin.Context, map[string]string)) gin.HandlerFunc {
 	return func(c *gin.Context) {
@@ -294,6 +310,10 @@ func AuditMiddleware(logMapHandler func(*gin.Context, map[string]string)) gin.Ha
 			if writer.hijacked {
 				respBody = auditBody{note: "[WebSocket Connection Established]"}
 			}
+			if c.GetBool(CosySkipAuditBodyKey) {
+				reqBody = skippedBody("turned off for this route")
+				respBody = reqBody
+			}
 			if panicked {
 				respBody.note += " [handler panicked]"
 			}
@@ -312,19 +332,18 @@ func AuditMiddleware(logMapHandler func(*gin.Context, map[string]string)) gin.Ha
 				if logs, ok := snapshot.Get(CosyLogBufferKey); ok {
 					sessionLogs, _ = json.Marshal(logs.(*LogBuffer).Snapshot())
 				}
-				reqHeaderJSON, _ := json.Marshal(reqHeader)
-				respHeaderJSON, _ := json.Marshal(respHeader)
+				mask := currentAuditMask.Load()
 				sendAudit(snapshot, logMapHandler, map[string]string{
 					FieldRequestID:     requestId,
 					FieldCorrelationID: requestId,
 					"ip":               ip,
-					"req_url":          reqURL,
+					"req_url":          mask.url(reqURL),
 					"req_method":       reqMethod,
-					"req_header":       string(reqHeaderJSON),
-					"req_body":         reqBody.text + reqBody.note,
-					"resp_header":      string(respHeaderJSON),
+					"req_header":       mask.header(reqHeader),
+					"req_body":         reqBody.masked(mask),
+					"resp_header":      mask.header(respHeader),
 					"resp_status_code": cast.ToString(status),
-					"resp_body":        respBody.text + respBody.note,
+					"resp_body":        respBody.masked(mask),
 					"latency":          latency,
 					"session_logs":     string(sessionLogs),
 					"is_websocket":     cast.ToString(isWebSocket),
