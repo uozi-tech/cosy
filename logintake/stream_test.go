@@ -297,8 +297,8 @@ func TestRetryResendsTheSameBytes(t *testing.T) {
 
 func TestInvalidBatchIsDropped(t *testing.T) {
 	diag := &syncBuffer{}
-	is := newIntakeServer(t, func(n int, _ Batch, w http.ResponseWriter) bool {
-		if n == 0 {
+	is := newIntakeServer(t, func(_ int, b Batch, w http.ResponseWriter) bool {
+		if b.Lines[0].Seq < 2 {
 			refuse(w, http.StatusBadRequest, CodeInvalidBatch)
 			return true
 		}

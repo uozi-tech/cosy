@@ -3,8 +3,10 @@ package logintake
 import (
 	"fmt"
 	"io"
+	"strings"
 	"sync"
 	"time"
+	"unicode"
 )
 
 // diagnostics writes the sender's own complaints. It must never be the cosy
@@ -61,5 +63,14 @@ func (d *diagnostics) write(msg string) {
 	if d.w == nil {
 		return
 	}
+	// A writer that panics must not take the sender down with it.
+	defer func() { _ = recover() }()
+	// Part of a message can come from the receiver or a proxy before it.
+	msg = strings.Map(func(r rune) rune {
+		if unicode.IsControl(r) {
+			return ' '
+		}
+		return r
+	}, msg)
 	_, _ = fmt.Fprintf(d.w, "%s %s%s\n", d.now().Format(time.RFC3339), d.prefix, msg)
 }
