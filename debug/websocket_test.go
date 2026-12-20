@@ -220,7 +220,7 @@ func TestWebSocket_DisconnectsASlowClient(t *testing.T) {
 	waitHandled(t, conn)
 
 	// The client stops reading: the socket buffers fill up, then the queue.
-	trace := &RequestTrace{RespBody: strings.Repeat("x", 1<<20)}
+	trace := &RequestTrace{RespBody: strings.Repeat("x", 64<<10)}
 	start := time.Now()
 	for range 2000 {
 		if len(hub.GetWSConnections()) == 0 {
