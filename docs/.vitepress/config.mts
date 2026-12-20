@@ -1,6 +1,7 @@
 import { defineConfig } from 'vitepress'
 import { loadEnv, type Plugin } from 'vite'
 import { vitepressPluginLegend } from 'vitepress-plugin-legend'
+import { createHash } from 'node:crypto'
 import fs from 'node:fs'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -53,12 +54,32 @@ function serveDebugApp(): Plugin {
     }
   }
 }
+
+// VitePress writes a few inline scripts into every page. The Content-Security-Policy
+// allows them by hash, and the hashes change with every build.
+function writeInlineScriptHashes(outDir: string) {
+  const hashes = new Set<string>()
+  for (const file of fs.readdirSync(outDir, { recursive: true, encoding: 'utf8' })) {
+    if (!file.endsWith('.html')) continue
+    const html = fs.readFileSync(path.join(outDir, file), 'utf8')
+    for (const [, script] of html.matchAll(/<script(?![^>]*\ssrc=)[^>]*>([\s\S]*?)<\/script>/g)) {
+      hashes.add(`'sha256-${createHash('sha256').update(script).digest('base64')}'`)
+    }
+  }
+  const headersFile = path.join(outDir, '_headers')
+  const headers = fs.readFileSync(headersFile, 'utf8')
+  fs.writeFileSync(headersFile, headers.replace('{inline-script-hashes};', `${[...hashes].join(' ')};`))
+}
+
 export default defineConfig({
   title: "Cosy",
   description: "Documentations of Cosy",
   head: [
     ['link', { rel: 'icon', href: '/assets/logo.svg', type: 'image/svg+xml' }]
   ],
+  buildEnd(siteConfig) {
+    writeInlineScriptHashes(siteConfig.outDir)
+  },
   markdown: {
     config(md) {
       vitepressPluginLegend(md, {

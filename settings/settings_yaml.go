@@ -8,7 +8,7 @@ import (
 	"reflect"
 
 	"github.com/elliotchance/orderedmap/v3"
-	"go.yaml.in/yaml/v3"
+	"go.yaml.in/yaml/v4"
 )
 
 var (
@@ -121,15 +121,18 @@ func Save() (err error) {
 	}
 
 	return writeAtomically(ConfPath, func(f *os.File) error {
-		encoder := yaml.NewEncoder(f)
-		encoder.SetIndent(2)
-
-		if err := encoder.Encode(configToSave); err != nil {
-			_ = encoder.Close()
+		// Same layout as files written with yaml v3. NewEncoder would wrap long strings at 80 columns.
+		dumper, err := yaml.NewDumper(f, yaml.WithV3Defaults(), yaml.WithIndent(2), yaml.WithLineWidth(-1))
+		if err != nil {
 			return err
 		}
 
-		return encoder.Close()
+		if err := dumper.Dump(configToSave); err != nil {
+			_ = dumper.Close()
+			return err
+		}
+
+		return dumper.Close()
 	})
 }
 

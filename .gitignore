@@ -13,3 +13,4 @@ playground/tmp
 .air.toml
 tmp
 docs/public/debug-app
+.idea
