@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"runtime/debug"
 	"runtime/pprof"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -74,7 +75,7 @@ func internString(s string) string {
 var (
 	// Goroutine tracking
 	goroutineTraces  sync.Map // goroutineID -> *GoroutineTrace (active goroutines)
-	goroutineHistory sync.Map // goroutineID -> *GoroutineTrace (completed goroutines)
+	goroutineHistory = &traceHistory{}
 	goroutineStats   = &GoroutineStats{}
 	statsMutex       sync.RWMutex
 	historyCleanupMu sync.Mutex
@@ -95,6 +96,47 @@ var (
 	// String interning for common values to reduce memory usage
 	commonStrings = sync.Map{} // string -> *string for interning
 )
+
+// maxGoroutineHistory is the number of completed goroutines that are kept
+const maxGoroutineHistory = 1000
+
+// traceHistory is a ring buffer of completed goroutines
+type traceHistory struct {
+	mu     sync.RWMutex
+	traces []*GoroutineTrace
+	next   int // position of the oldest trace once the buffer is full
+}
+
+func (h *traceHistory) add(trace *GoroutineTrace) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+
+	// ClearGoroutineTraces may have moved it here already
+	if slices.Contains(h.traces, trace) {
+		return
+	}
+	if len(h.traces) < maxGoroutineHistory {
+		h.traces = append(h.traces, trace)
+		return
+	}
+	h.traces[h.next] = trace
+	h.next = (h.next + 1) % maxGoroutineHistory
+}
+
+// all returns the traces, oldest first
+func (h *traceHistory) all() []*GoroutineTrace {
+	h.mu.RLock()
+	defer h.mu.RUnlock()
+	return slices.Concat(h.traces[h.next:], h.traces[:h.next])
+}
+
+// removeFunc removes the traces for which del returns true
+func (h *traceHistory) removeFunc(del func(*GoroutineTrace) bool) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.traces = slices.DeleteFunc(slices.Concat(h.traces[h.next:], h.traces[:h.next]), del)
+	h.next = 0
+}
 
 type historyCleanupWorker struct {
 	stop chan struct{}
@@ -189,51 +231,41 @@ func moveToHistory(id string, trace *GoroutineTrace) {
 	}
 
 	// Move to history records
-	goroutineHistory.Store(id, trace)
+	goroutineHistory.add(trace)
 	goroutineTraces.Delete(id)
+}
+
+// snapshot returns a copy without internal fields for JSON response
+func (t *GoroutineTrace) snapshot() *GoroutineTrace {
+	t.mu.RLock()
+	defer t.mu.RUnlock()
+	return &GoroutineTrace{
+		ID:            t.ID,
+		CorrelationID: t.CorrelationID,
+		Name:          t.Name,
+		Status:        t.Status,
+		StartTime:     t.StartTime,
+		EndTime:       t.EndTime,
+		Stack:         t.Stack,
+		Error:         t.Error,
+		SessionLogs:   t.SessionLogs,
+		LastLogSync:   t.LastLogSync,
+	}
 }
 
 // GetGoroutineTrace retrieves the trace information for a specific goroutine
 func GetGoroutineTrace(id string) *GoroutineTrace {
 	// First check active goroutines
 	if trace, ok := goroutineTraces.Load(id); ok {
-		t := trace.(*GoroutineTrace)
 		// Real-time synchronization of session logs
 		SyncGoroutineSessionLogs(id)
-		t.mu.RLock()
-		defer t.mu.RUnlock()
-		// Create a copy without internal fields for JSON response
-		return &GoroutineTrace{
-			ID:            t.ID,
-			CorrelationID: t.CorrelationID,
-			Name:          t.Name,
-			Status:        t.Status,
-			StartTime:     t.StartTime,
-			EndTime:       t.EndTime,
-			Stack:         t.Stack,
-			Error:         t.Error,
-			SessionLogs:   t.SessionLogs,
-			LastLogSync:   t.LastLogSync,
-		}
+		return trace.(*GoroutineTrace).snapshot()
 	}
 
 	// Then check history records
-	if trace, ok := goroutineHistory.Load(id); ok {
-		t := trace.(*GoroutineTrace)
-		t.mu.RLock()
-		defer t.mu.RUnlock()
-		// Create a copy without internal fields for JSON response
-		return &GoroutineTrace{
-			ID:            t.ID,
-			CorrelationID: t.CorrelationID,
-			Name:          t.Name,
-			Status:        t.Status,
-			StartTime:     t.StartTime,
-			EndTime:       t.EndTime,
-			Stack:         t.Stack,
-			Error:         t.Error,
-			SessionLogs:   t.SessionLogs,
-			LastLogSync:   t.LastLogSync,
+	for _, trace := range goroutineHistory.all() {
+		if trace.ID == id {
+			return trace.snapshot()
 		}
 	}
 	return nil
@@ -307,31 +339,13 @@ func GetActiveGoroutineTraces() []*GoroutineTrace {
 	return result
 }
 
-// GetHistoryGoroutineTraces retrieves trace information for completed goroutines only
+// GetHistoryGoroutineTraces retrieves trace information for completed goroutines only.
+// It returns the last maxGoroutineHistory ones, oldest first
 func GetHistoryGoroutineTraces() []*GoroutineTrace {
-	var traces []*GoroutineTrace
-
-	// Get history records
-	goroutineHistory.Range(func(key, value any) bool {
-		t := value.(*GoroutineTrace)
-		t.mu.RLock()
-		defer t.mu.RUnlock()
-		// Create a copy without internal fields for JSON response
-		traces = append(traces, &GoroutineTrace{
-			ID:            t.ID,
-			CorrelationID: t.CorrelationID,
-			Name:          t.Name,
-			Status:        t.Status,
-			StartTime:     t.StartTime,
-			EndTime:       t.EndTime,
-			Stack:         t.Stack,
-			Error:         t.Error,
-			SessionLogs:   t.SessionLogs,
-			LastLogSync:   t.LastLogSync,
-		})
-		return true
-	})
-
+	traces := goroutineHistory.all()
+	for i, trace := range traces {
+		traces[i] = trace.snapshot()
+	}
 	return traces
 }
 
@@ -421,12 +435,10 @@ func (w *historyCleanupWorker) run() {
 func CleanOldHistoryTraces(maxAge time.Duration) {
 	cutoffTime := time.Now().Add(-maxAge).Unix()
 
-	goroutineHistory.Range(func(key, value any) bool {
-		trace := value.(*GoroutineTrace)
-		if trace.EndTime > 0 && trace.EndTime < cutoffTime {
-			goroutineHistory.Delete(key)
-		}
-		return true
+	goroutineHistory.removeFunc(func(trace *GoroutineTrace) bool {
+		trace.mu.RLock()
+		defer trace.mu.RUnlock()
+		return trace.EndTime > 0 && trace.EndTime < cutoffTime
 	})
 }
 
@@ -444,7 +456,7 @@ func ClearGoroutineTraces() {
 // ClearAllGoroutineData clears all goroutine data (for testing purposes)
 func ClearAllGoroutineData() {
 	goroutineTraces = sync.Map{}
-	goroutineHistory = sync.Map{}
+	goroutineHistory = &traceHistory{}
 	ResetGoroutineStats()
 }
 
