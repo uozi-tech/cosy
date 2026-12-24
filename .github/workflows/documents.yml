@@ -34,7 +34,7 @@ permissions:
 
 env:
   # renovate: datasource=npm depName=wrangler
-  WRANGLER_VERSION: 4.173.1
+  WRANGLER_VERSION: 4.176.0
 
 jobs:
   documents:
