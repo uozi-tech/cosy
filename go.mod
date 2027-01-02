@@ -10,14 +10,14 @@ require (
 	github.com/elliotchance/orderedmap/v3 v3.3.0
 	github.com/fatih/color v1.19.0
 	github.com/gin-contrib/pprof v1.5.9
-	github.com/gin-gonic/gin v1.12.0
+	github.com/gin-gonic/gin v1.13.0
 	github.com/go-co-op/gocron/v2 v2.23.2
 	github.com/go-gormigrate/gormigrate/v2 v2.1.7
 	github.com/go-playground/validator/v10 v10.30.6
 	github.com/google/pprof v0.0.0-20261213200306-ca7c90aa472b
 	github.com/guregu/null/v6 v6.0.0
-	github.com/jackc/pgx/v5 v5.13.0
-	github.com/oschwald/geoip2-golang/v2 v2.5.0
+	github.com/jackc/pgx/v5 v5.14.0
+	github.com/oschwald/geoip2-golang/v2 v2.6.1
 	github.com/pierrec/lz4/v4 v4.2.0
 	github.com/quic-go/quic-go v0.67.0
 	github.com/redis/go-redis/v9 v9.24.1
@@ -25,7 +25,7 @@ require (
 	github.com/shirou/gopsutil/v4 v4.26.11
 	github.com/shopspring/decimal v1.6.0
 	github.com/sony/sonyflake/v2 v2.2.0
-	github.com/spf13/cast v1.10.0
+	github.com/spf13/cast v1.11.0
 	github.com/stretchr/testify v1.12.1
 	github.com/ulikunitz/xz v0.5.18
 	github.com/uozi-tech/cosy-driver-mysql v0.3.0
@@ -73,7 +73,7 @@ require (
 	github.com/mattn/go-sqlite3 v1.14.55 // indirect
 	github.com/modern-go/concurrent v0.0.0-20180306012644-bacd9c7ef1dd // indirect
 	github.com/modern-go/reflect2 v1.0.3-0.20250322232337-35a7c28c31ee // indirect
-	github.com/oschwald/maxminddb-golang/v2 v2.10.0 // indirect
+	github.com/oschwald/maxminddb-golang/v2 v2.10.1 // indirect
 	github.com/pelletier/go-toml/v2 v2.4.3 // indirect
 	github.com/power-devops/perfstat v0.0.0-20260916203055-22a1a467d9f0 // indirect
 	github.com/quic-go/qpack v0.6.0 // indirect
